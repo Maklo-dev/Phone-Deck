@@ -1,0 +1,7 @@
+[package]
+name = "deck-probe"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+deck-proto = { path = "../proto" }

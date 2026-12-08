@@ -1,0 +1,28 @@
+[package]
+name = "deck-agent"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+deck-proto = { path = "../proto" }
+# Loads nvml.dll at runtime: no NVIDIA SDK needed, agent still runs without an NVIDIA GPU.
+nvml-wrapper = "0.11"
+nvml-wrapper-sys = "0.9"  # only for the raw device handle type
+
+[dependencies.windows]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_System_Performance",
+    "Win32_System_ProcessStatus",
+    "Win32_System_WindowsProgramming",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+    "Win32_System_Ioctl",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+]
