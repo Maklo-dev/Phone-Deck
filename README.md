@@ -10,7 +10,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Metrics agent (Windows): CPU total + per core, RAM, network, disk, NVIDIA GPU
 - [x] Wire protocol (self-describing catalog + delta frames, postcard)
 - [x] `deck-probe`: desktop client that stands in for the phone
-- [ ] Android app (Kotlin + Compose)
+- [x] Android app, basic: live text view of every metric (plain Kotlin, no AndroidX, minSdk 21)
+- [ ] Android app UI (tiles, charts, layouts)
 - [ ] Notifications, media control, per-app volume, macros
 
 ## Layout
@@ -20,6 +21,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | `crates/proto` | Wire protocol shared by agent and phone |
 | `crates/agent` | Windows agent: sensors, EcoQoS, TCP server on `127.0.0.1:47800` |
 | `crates/probe` | Test client: prints values and wire stats |
+| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, text screen |
 
 ## Protocol
 
@@ -76,10 +78,22 @@ cargo build --release
 .\target\release\deck-probe.exe 500 10   # interval_ms, seconds, [--quiet] [--port N]
 ```
 
-Phone over USB (developer mode on):
+### Phone app
+
+Needs JDK 17 and the Android SDK (`local.properties` with `sdk.dir`, or `ANDROID_HOME`).
+
+```powershell
+cd android
+.\gradlew.bat assembleDebug
+adb install -r app\build\outputs\apk\debug\app-debug.apk
+```
+
+Phone over USB (USB debugging on):
 
 ```powershell
 adb reverse tcp:47800 tcp:47800
 ```
 
-The phone then connects to `127.0.0.1:47800` on its own side.
+The app connects to `127.0.0.1:47800` on the phone, which adb forwards to the agent. It reconnects
+every 2 s, and disconnects when it goes to the background, so the agent releases its sensors.
+`adb reverse` has to be set again after the phone is unplugged.
