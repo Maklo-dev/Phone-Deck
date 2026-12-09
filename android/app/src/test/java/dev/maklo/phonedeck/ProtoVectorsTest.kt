@@ -1,0 +1,86 @@
+package dev.maklo.phonedeck
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Test
+
+/**
+ * Checks the hand-written Kotlin codec against the golden files that the Rust
+ * protocol crate generates (proto-vectors/, see crates/proto/tests/vectors.rs).
+ * Server messages must decode to the values Rust encoded; client messages must
+ * encode to exactly the bytes Rust produces.
+ */
+class ProtoVectorsTest {
+
+    private fun vector(name: String): ByteArray =
+        javaClass.classLoader!!.getResourceAsStream("$name.bin")?.use { it.readBytes() }
+            ?: error("proto-vectors/$name.bin missing: run `cargo test -p deck-proto` with UPDATE_VECTORS=1")
+
+    private fun decode(name: String): ServerMsg {
+        val v = vector(name)
+        val len = ByteBuffer.wrap(v, 0, 4).order(ByteOrder.LITTLE_ENDIAN).int
+        assertEquals("length prefix of $name", v.size - 4, len)
+        return Proto.decodeServer(v.copyOfRange(4, v.size), len)
+    }
+
+    @Test
+    fun hello() {
+        val h = decode("server_hello") as ServerMsg.Hello
+        assertEquals(1, h.version)
+        assertEquals("PC-ŁÓDŹ", h.host)
+        assertEquals(
+            listOf(
+                MetricDesc(0, "cpu.load", MetricUnit.Percent, 10),
+                MetricDesc(1, "mem.used", MetricUnit.MiB, 1),
+                MetricDesc(2, "net.rx", MetricUnit.KiBps, 1),
+                MetricDesc(3, "gpu.temp", MetricUnit.Celsius, 1),
+                MetricDesc(4, "gpu.power", MetricUnit.Watt, 10),
+                MetricDesc(5, "gpu.clock", MetricUnit.MHz, 1),
+                MetricDesc(200, "cpu.core199.load", MetricUnit.Percent, 10),
+            ),
+            h.metrics,
+        )
+    }
+
+    @Test
+    fun frame() {
+        val f = decode("server_frame") as ServerMsg.Frame
+        assertEquals(123_456L, f.tMs)
+        assertArrayEquals(intArrayOf(0, 1, 3, 4, 5, 300), f.ids)
+        assertArrayEquals(longArrayOf(523, 16_384, -5, Long.MAX_VALUE, Long.MIN_VALUE, 0), f.values)
+    }
+
+    @Test
+    fun emptyFrameWithMaxTimestamp() {
+        val f = decode("server_frame_empty") as ServerMsg.Frame
+        assertEquals(4_294_967_295L, f.tMs)
+        assertEquals(0, f.ids.size)
+    }
+
+    @Test
+    fun subscribe() {
+        assertArrayEquals(vector("client_subscribe"), Proto.subscribe(500))
+        assertArrayEquals(vector("client_subscribe_max"), Proto.subscribe(60_000))
+    }
+
+    @Test
+    fun pause() {
+        assertArrayEquals(vector("client_pause"), Proto.pause())
+    }
+
+    @Test
+    fun battery() {
+        assertArrayEquals(
+            vector("client_battery"),
+            Proto.battery(PhoneBattery(level = 75, status = 2, plugged = 2, tempC10 = 324, voltageMv = 4104, currentMa = -450)),
+        )
+        assertArrayEquals(
+            vector("client_battery_extremes"),
+            Proto.battery(
+                PhoneBattery(level = 100, status = 4, plugged = 2, tempC10 = -125, voltageMv = 65_535, currentMa = Int.MIN_VALUE),
+            ),
+        )
+    }
+}

@@ -13,6 +13,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Android app, basic: live text view of every metric (plain Kotlin, no AndroidX, minSdk 21)
 - [x] Plug and play: agent keeps `adb reverse` alive itself, tray icon, autostart (`--install`)
 - [x] Phone battery on the phone screen, in the tray and as a charging curve in the agent log
+- [x] Shared protocol tests (golden vectors for Rust and Kotlin) and CI
 - [ ] Android app UI (tiles, charts, layouts)
 - [ ] Notifications, media control, per-app volume, macros
 
@@ -35,8 +36,19 @@ Framing is `u32 LE length + postcard body`.
 4. `Pause` stops sampling entirely (phone screen off); `Subscribe` resumes.
 5. Phone sends `Battery(BatteryInfo)` after `Hello` and on every Android battery change.
 
-`crates/proto` has a golden-bytes test (`battery_wire_format_matches_android`) for the message the
-Android app encodes by hand.
+### Keeping Rust and Kotlin in sync
+
+The Android app decodes and encodes postcard by hand, so both ends are tested against the same
+golden files in [`proto-vectors/`](proto-vectors/README.md):
+
+- `cargo test -p deck-proto` fails when the Rust encoding drifts from the files
+  (regenerate with `UPDATE_VECTORS=1` when the change is intentional);
+- `cd android; .\gradlew.bat testDebugUnitTest` decodes every `server_*` file and must encode every
+  `client_*` file byte for byte.
+
+The vectors cover every message and unit, non-ASCII host names, multi-byte varint ids, `i64::MIN/MAX`
+values, the largest timestamp and negative battery readings. GitHub Actions runs both suites on every
+push, plus a Windows build and test of the whole workspace.
 
 ## Phone battery
 

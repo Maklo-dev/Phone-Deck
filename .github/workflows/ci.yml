@@ -1,0 +1,33 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  protocol-android:
+    name: Protocol vectors + Android
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      # deck-proto is portable; this also checks proto-vectors/ is up to date.
+      - run: cargo test -p deck-proto
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+      - uses: gradle/actions/setup-gradle@v4
+      # Kotlin codec against the same vectors, then the APK still builds.
+      - run: ./gradlew testDebugUnitTest assembleDebug
+        working-directory: android
+
+  agent-windows:
+    name: Windows agent
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release --workspace
+      - run: cargo test --release --workspace

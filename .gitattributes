@@ -1,0 +1,4 @@
+# Golden protocol vectors are raw bytes: never touch line endings.
+*.bin binary
+# Unix wrapper script must keep LF to run on Linux CI.
+android/gradlew text eol=lf

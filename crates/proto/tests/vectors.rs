@@ -1,0 +1,122 @@
+//! Golden wire vectors shared with the Android app.
+//!
+//! Each message below is written to `proto-vectors/<name>.bin` (full frame:
+//! length prefix + postcard body). The Kotlin tests
+//! (android/app/src/test/.../ProtoVectorsTest.kt) decode the `server_*` files
+//! and must encode the `client_*` ones byte for byte.
+//!
+//! Intentional protocol change:
+//!   $env:UPDATE_VECTORS=1; cargo test -p deck-proto; Remove-Item Env:UPDATE_VECTORS
+//! then make the Kotlin side pass: `cd android; .\gradlew.bat testDebugUnitTest`.
+
+use deck_proto::{read_msg, write_msg, BatteryInfo, ClientMsg, MetricDesc, ServerMsg, Unit, PROTOCOL_VERSION};
+use serde::Serialize;
+use std::fs;
+use std::path::PathBuf;
+
+fn dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../proto-vectors")
+}
+
+fn enc<T: Serialize>(msg: &T) -> Vec<u8> {
+    let mut wire = Vec::new();
+    write_msg(&mut wire, msg, &mut Vec::new()).unwrap();
+    wire
+}
+
+fn metric(id: u16, key: &str, unit: Unit, scale: u16) -> MetricDesc {
+    MetricDesc { id, key: key.into(), unit, scale }
+}
+
+/// Keep in sync with the expectations in ProtoVectorsTest.kt.
+fn vectors() -> Vec<(&'static str, Vec<u8>)> {
+    vec![
+        (
+            "server_hello",
+            enc(&ServerMsg::Hello {
+                version: PROTOCOL_VERSION,
+                host: "PC-ŁÓDŹ".into(), // non-ASCII: UTF-8 length is in bytes, not chars
+                metrics: vec![
+                    metric(0, "cpu.load", Unit::Percent, 10),
+                    metric(1, "mem.used", Unit::MiB, 1),
+                    metric(2, "net.rx", Unit::KiBps, 1),
+                    metric(3, "gpu.temp", Unit::Celsius, 1),
+                    metric(4, "gpu.power", Unit::Watt, 10),
+                    metric(5, "gpu.clock", Unit::MHz, 1),
+                    metric(200, "cpu.core199.load", Unit::Percent, 10), // id needs a 2-byte varint
+                ],
+            }),
+        ),
+        (
+            "server_frame",
+            enc(&ServerMsg::Frame {
+                t_ms: 123_456,
+                changes: vec![(0, 523), (1, 16_384), (3, -5), (4, i64::MAX), (5, i64::MIN), (300, 0)],
+            }),
+        ),
+        ("server_frame_empty", enc(&ServerMsg::Frame { t_ms: u32::MAX, changes: vec![] })),
+        ("client_subscribe", enc(&ClientMsg::Subscribe { interval_ms: 500 })),
+        ("client_subscribe_max", enc(&ClientMsg::Subscribe { interval_ms: 60_000 })),
+        ("client_pause", enc(&ClientMsg::Pause)),
+        (
+            "client_battery",
+            enc(&ClientMsg::Battery(BatteryInfo {
+                level: 75,
+                status: 2,
+                plugged: 2,
+                temp_c10: 324,
+                voltage_mv: 4104,
+                current_ma: -450,
+            })),
+        ),
+        (
+            "client_battery_extremes",
+            enc(&ClientMsg::Battery(BatteryInfo {
+                level: 100,
+                status: 4,
+                plugged: 2,
+                temp_c10: -125,
+                voltage_mv: u16::MAX,
+                current_ma: i32::MIN,
+            })),
+        ),
+    ]
+}
+
+#[test]
+fn vectors_match_files() {
+    let update = std::env::var_os("UPDATE_VECTORS").is_some();
+    let mut problems = Vec::new();
+    for (name, bytes) in vectors() {
+        let path = dir().join(format!("{name}.bin"));
+        if update {
+            fs::create_dir_all(dir()).unwrap();
+            fs::write(&path, &bytes).unwrap();
+            continue;
+        }
+        match fs::read(&path) {
+            Ok(file) if file == bytes => {}
+            Ok(file) => problems.push(format!("{name}: file {file:02x?}\n    encoder {bytes:02x?}")),
+            Err(e) => problems.push(format!("{name}: {e}")),
+        }
+    }
+    assert!(
+        problems.is_empty(),
+        "Rust encoding no longer matches proto-vectors/:\n  {}\n\
+         If the protocol change is intentional, regenerate with UPDATE_VECTORS=1 and update the Android side.",
+        problems.join("\n  ")
+    );
+}
+
+/// The vectors must also decode with our own reader (they are what the agent accepts).
+#[test]
+fn vectors_decode() {
+    for (name, bytes) in vectors() {
+        let mut buf = Vec::new();
+        if name.starts_with("server_") {
+            read_msg::<_, ServerMsg>(&mut bytes.as_slice(), &mut buf).unwrap_or_else(|e| panic!("{name}: {e}"));
+        } else {
+            read_msg::<_, ClientMsg>(&mut bytes.as_slice(), &mut buf).unwrap_or_else(|e| panic!("{name}: {e}"));
+        }
+    }
+}
