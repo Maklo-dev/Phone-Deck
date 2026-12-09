@@ -16,11 +16,12 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import android.widget.Toast
 
 /**
- * Header (connection, phone battery, wire stats) over either the chart tiles
- * or the plain text list; tap the header to switch, tap the charts to change
- * the time window. All agent data is applied on the UI thread.
+ * Header (connection, phone battery, wire stats), tabs, and one page: chart
+ * tiles (tap to change the time window), deck buttons, or the plain text list.
+ * All agent data is applied on the UI thread.
  */
 class MainActivity : Activity(), AgentClient.Listener {
 
@@ -30,6 +31,9 @@ class MainActivity : Activity(), AgentClient.Listener {
     private lateinit var values: TextView
     private lateinit var list: ScrollView
     private lateinit var charts: ChartView
+    private lateinit var deck: DeckView
+    private lateinit var pages: List<View>
+    private val tabs = ArrayList<TextView>()
 
     private val client = AgentClient(INTERVAL_MS, this)
 
@@ -69,19 +73,32 @@ class MainActivity : Activity(), AgentClient.Listener {
             addView(status)
             addView(batteryView)
             addView(stats)
-            setOnClickListener { toggleView() }
         }
         charts = ChartView(this).apply {
             latest = ::latest
             setOnClickListener { cycleWindow() }
         }
-        list = ScrollView(this).apply {
-            addView(values)
-            visibility = View.GONE
+        deck = DeckView(this).apply {
+            onPress = { id -> client.send(Proto.invoke(id)) }
         }
+        list = ScrollView(this).apply { addView(values) }
+        pages = listOf(charts, deck, list)
         val content = FrameLayout(this).apply {
-            addView(charts, FrameLayout.LayoutParams(-1, -1))
-            addView(list, FrameLayout.LayoutParams(-1, -1))
+            pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) }
+        }
+        val tabBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 4, 0, 12)
+            for ((i, name) in listOf("Wykresy", "Deck", "Lista").withIndex()) {
+                val tab = TextView(this@MainActivity).apply {
+                    text = name
+                    textSize = 15f
+                    setPadding(36, 14, 36, 14)
+                    setOnClickListener { showPage(i) }
+                }
+                tabs.add(tab)
+                addView(tab)
+            }
         }
         setContentView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -90,8 +107,10 @@ class MainActivity : Activity(), AgentClient.Listener {
             // Android 15+ draws apps edge-to-edge: keep content clear of the status/nav bars.
             fitsSystemWindows = true
             addView(header)
+            addView(tabBar)
             addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         })
+        showPage(0)
     }
 
     override fun onStart() {
@@ -107,11 +126,13 @@ class MainActivity : Activity(), AgentClient.Listener {
         super.onStop()
     }
 
-    private fun toggleView() {
-        val showList = list.visibility != View.VISIBLE
-        list.visibility = if (showList) View.VISIBLE else View.GONE
-        charts.visibility = if (showList) View.GONE else View.VISIBLE
-        if (showList) values.text = render()
+    private fun showPage(index: Int) {
+        for ((i, p) in pages.withIndex()) p.visibility = if (i == index) View.VISIBLE else View.GONE
+        for ((i, t) in tabs.withIndex()) {
+            t.setTextColor(if (i == index) Color.WHITE else Color.GRAY)
+            t.setBackgroundColor(if (i == index) 0xFF2A2A2A.toInt() else Color.TRANSPARENT)
+        }
+        if (list.visibility == View.VISIBLE) values.text = render()
     }
 
     /** Latest real value (raw / scale) by metric key; phone.* keys come from the phone itself. */
@@ -138,6 +159,17 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     override fun onFrame(frame: ServerMsg.Frame, wireBytes: Int) {
         runOnUiThread { applyFrame(frame, wireBytes) }
+    }
+
+    override fun onActions(actions: List<ActionDesc>) {
+        runOnUiThread { deck.setButtons(actions) }
+    }
+
+    override fun onActionDone(done: ServerMsg.ActionDone) {
+        runOnUiThread {
+            deck.showResult(done.id, done.ok)
+            if (!done.ok) Toast.makeText(this, done.error, Toast.LENGTH_LONG).show()
+        }
     }
 
     private fun applyHello(hello: ServerMsg.Hello) {
@@ -171,7 +203,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         frames++
         bytes += wireBytes
         stats.text = "PC: $host | ${metrics.size} metryk co $INTERVAL_MS ms | ramek $frames, " +
-            "śr. ${bytes / frames} B, odstęp $gap ms | dotknij: lista/wykresy"
+            "śr. ${bytes / frames} B, odstęp $gap ms"
 
         if (list.visibility == View.VISIBLE) values.text = render() else charts.invalidate()
     }

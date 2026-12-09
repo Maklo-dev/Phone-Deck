@@ -17,6 +17,8 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         fun onStatus(text: String)
         fun onHello(hello: ServerMsg.Hello)
         fun onFrame(frame: ServerMsg.Frame, wireBytes: Int)
+        fun onActions(actions: List<ActionDesc>)
+        fun onActionDone(done: ServerMsg.ActionDone)
     }
 
     @Volatile private var socket: Socket? = null
@@ -89,6 +91,9 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                                 listener.onHello(msg)
                             }
                             is ServerMsg.Frame -> listener.onFrame(msg, len + 4)
+                            is ServerMsg.Actions -> listener.onActions(msg.actions)
+                            is ServerMsg.ActionDone -> listener.onActionDone(msg)
+                            is ServerMsg.Unknown -> {}
                         }
                     }
                 }

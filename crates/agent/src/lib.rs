@@ -4,6 +4,7 @@
 
 #[macro_use]
 mod logging;
+mod actions;
 mod adb;
 mod eco;
 mod install;
@@ -16,7 +17,7 @@ use std::io;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -218,6 +219,36 @@ fn report_battery(logged: &mut Option<BatteryInfo>, b: BatteryInfo) {
     tray::set_phone(&format!("telefon: {}%, {:.1} °C, {}", b.level, b.temp_c10 as f32 / 10.0, b.status_text()));
 }
 
+/// Presses deck button `id` and reports the result to the phone. Launches run on
+/// their own thread (ShellExecute can take a while); keys are sent right away.
+fn invoke(deck: &Arc<Vec<actions::Action>>, id: u16, out: &Arc<Mutex<TcpStream>>) {
+    let Some(action) = deck.get(id as usize).cloned() else {
+        log!("phone pressed unknown button {id}");
+        reply(out, id, Err("nieznany przycisk".into()));
+        return;
+    };
+    let out = out.clone();
+    let is_launch = matches!(action.run, actions::Do::Launch { .. });
+    let work = move || {
+        let result = actions::run(&action);
+        match &result {
+            Ok(()) => log!("button '{}' done", action.desc.label),
+            Err(e) => log!("button '{}' failed: {e}", action.desc.label),
+        }
+        reply(&out, id, result);
+    };
+    if is_launch {
+        let _ = thread::Builder::new().name("launch".into()).spawn(work);
+    } else {
+        work();
+    }
+}
+
+fn reply(out: &Mutex<TcpStream>, id: u16, result: Result<(), String>) {
+    let msg = ServerMsg::ActionDone { id, ok: result.is_ok(), error: result.err().unwrap_or_default() };
+    let _ = write_msg(&mut *out.lock().unwrap(), &msg, &mut Vec::new());
+}
+
 fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let mut buf = Vec::with_capacity(256);
@@ -234,9 +265,16 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
         alive: AtomicBool::new(true),
     });
 
-    // Reader thread: applies Subscribe/Pause and wakes the sampler.
+    // Frames (sampler), action results (reader, launch threads) share one socket:
+    // every write takes this lock so whole messages never interleave.
+    let out = Arc::new(Mutex::new(stream.try_clone()?));
+    let deck = Arc::new(actions::load());
+
+    // Reader thread: applies Subscribe/Pause, runs deck actions, wakes the sampler.
     let sampler = thread::current();
     let reader_ctl = ctl.clone();
+    let reader_out = out.clone();
+    let reader_deck = deck.clone();
     let mut reader = stream.try_clone()?;
     let reader_thread = thread::spawn(move || {
         let mut buf = Vec::with_capacity(64);
@@ -251,6 +289,15 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                 Ok(ClientMsg::Battery(b)) => {
                     report_battery(&mut logged_battery, b);
                     continue; // nothing for the sampler to do
+                }
+                Ok(ClientMsg::Invoke { id }) => {
+                    invoke(&reader_deck, id, &reader_out);
+                    continue;
+                }
+                // A whole frame we cannot decode (e.g. a newer phone app): skip it, stay connected.
+                Err(e) if e.kind() == io::ErrorKind::InvalidData => {
+                    log!("ignoring a message this agent does not understand: {e}");
+                    continue;
                 }
                 Err(_) => {
                     reader_ctl.alive.store(false, Ordering::Release);
@@ -267,7 +314,9 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
         host: std::env::var("COMPUTERNAME").unwrap_or_default(),
         metrics: catalog.descs.clone(),
     };
-    write_msg(&mut stream, &hello, &mut buf)?;
+    write_msg(&mut *out.lock().unwrap(), &hello, &mut buf)?;
+    let buttons = ServerMsg::Actions(deck.iter().map(|a| a.desc.clone()).collect());
+    write_msg(&mut *out.lock().unwrap(), &buttons, &mut buf)?;
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];
@@ -317,7 +366,7 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
             t_ms: now.duration_since(start).as_millis() as u32,
             changes: std::mem::take(&mut changes),
         };
-        let res = write_msg(&mut stream, &msg, &mut buf);
+        let res = write_msg(&mut *out.lock().unwrap(), &msg, &mut buf);
         if let ServerMsg::Frame { changes: c, .. } = msg {
             changes = c; // hand the allocation back: no per-frame allocations
         }

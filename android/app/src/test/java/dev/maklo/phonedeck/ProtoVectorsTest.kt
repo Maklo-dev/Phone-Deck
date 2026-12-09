@@ -60,6 +60,34 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun actions() {
+        val a = decode("server_actions") as ServerMsg.Actions
+        assertEquals(
+            listOf(
+                ActionDesc(0, "⏯ Play/Pauza", ActionKind.Media),
+                ActionDesc(1, "🔊 Głośniej", ActionKind.Volume),
+                ActionDesc(2, "Menedżer zadań", ActionKind.Hotkey),
+                ActionDesc(300, "Kalkulator", ActionKind.Launch),
+            ),
+            a.actions,
+        )
+    }
+
+    @Test
+    fun actionDone() {
+        assertEquals(ServerMsg.ActionDone(2, true, ""), decode("server_action_done_ok"))
+        assertEquals(
+            ServerMsg.ActionDone(300, false, "nie można uruchomić: brak pliku"),
+            decode("server_action_done_error"),
+        )
+    }
+
+    @Test
+    fun invoke() {
+        assertArrayEquals(vector("client_invoke"), Proto.invoke(300))
+    }
+
+    @Test
     fun subscribe() {
         assertArrayEquals(vector("client_subscribe"), Proto.subscribe(500))
         assertArrayEquals(vector("client_subscribe_max"), Proto.subscribe(60_000))

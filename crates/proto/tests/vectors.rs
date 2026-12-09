@@ -9,7 +9,9 @@
 //!   $env:UPDATE_VECTORS=1; cargo test -p deck-proto; Remove-Item Env:UPDATE_VECTORS
 //! then make the Kotlin side pass: `cd android; .\gradlew.bat testDebugUnitTest`.
 
-use deck_proto::{read_msg, write_msg, BatteryInfo, ClientMsg, MetricDesc, ServerMsg, Unit, PROTOCOL_VERSION};
+use deck_proto::{
+    read_msg, write_msg, ActionDesc, ActionKind, BatteryInfo, ClientMsg, MetricDesc, ServerMsg, Unit, PROTOCOL_VERSION,
+};
 use serde::Serialize;
 use std::fs;
 use std::path::PathBuf;
@@ -55,9 +57,24 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             }),
         ),
         ("server_frame_empty", enc(&ServerMsg::Frame { t_ms: u32::MAX, changes: vec![] })),
+        (
+            "server_actions",
+            enc(&ServerMsg::Actions(vec![
+                ActionDesc { id: 0, label: "⏯ Play/Pauza".into(), kind: ActionKind::Media },
+                ActionDesc { id: 1, label: "🔊 Głośniej".into(), kind: ActionKind::Volume },
+                ActionDesc { id: 2, label: "Menedżer zadań".into(), kind: ActionKind::Hotkey },
+                ActionDesc { id: 300, label: "Kalkulator".into(), kind: ActionKind::Launch },
+            ])),
+        ),
+        ("server_action_done_ok", enc(&ServerMsg::ActionDone { id: 2, ok: true, error: String::new() })),
+        (
+            "server_action_done_error",
+            enc(&ServerMsg::ActionDone { id: 300, ok: false, error: "nie można uruchomić: brak pliku".into() }),
+        ),
         ("client_subscribe", enc(&ClientMsg::Subscribe { interval_ms: 500 })),
         ("client_subscribe_max", enc(&ClientMsg::Subscribe { interval_ms: 60_000 })),
         ("client_pause", enc(&ClientMsg::Pause)),
+        ("client_invoke", enc(&ClientMsg::Invoke { id: 300 })),
         (
             "client_battery",
             enc(&ClientMsg::Battery(BatteryInfo {

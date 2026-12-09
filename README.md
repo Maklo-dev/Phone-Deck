@@ -16,7 +16,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Shared protocol tests (golden vectors for Rust and Kotlin) and CI
 - [x] Phone-side history (last 20 min) and chart tiles drawn on a Canvas
 - [ ] Android app UI: configurable tiles and layouts
-- [ ] Notifications, media control, per-app volume, macros
+- [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
+- [ ] Now playing (SMTC), per-app volume (WASAPI), notifications
 
 ## Layout
 
@@ -36,6 +37,11 @@ Framing is `u32 LE length + postcard body`.
 3. Agent streams `Frame { t_ms, changes: [(id, raw)] }` holding only the values that changed.
 4. `Pause` stops sampling entirely (phone screen off); `Subscribe` resumes.
 5. Phone sends `Battery(BatteryInfo)` after `Hello` and on every Android battery change.
+6. Agent sends `Actions([ActionDesc])` after `Hello`; phone sends `Invoke { id }`, agent answers
+   `ActionDone { id, ok, error }`.
+
+Both ends skip a whole frame they cannot decode instead of dropping the connection, so a newer
+app or agent with extra messages still works with an older peer.
 
 ### Keeping Rust and Kotlin in sync
 
@@ -142,6 +148,32 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 Plug the phone in over USB (USB debugging on). The app connects to `127.0.0.1:47800` on the phone,
 which adb forwards to the agent. It reconnects every 2 s, and disconnects when it goes to the
 background, so the agent releases its sensors.
+
+### Deck
+
+Buttons are **defined on the PC**; the phone only gets the list and presses a button by id. The
+forwarded port is reachable by every app on the phone, so the agent never accepts free-form keys
+or commands (a remote Win+R would be remote code execution).
+
+- Built in: previous / play-pause / next / stop, volume down / up / mute (media keys, so every
+  player that reacts to keyboard media keys works).
+- `%LOCALAPPDATA%\PhoneDeck\deck.toml` (created with examples on first connect, re-read on every
+  connect):
+
+```toml
+[[button]]
+label = "Menedżer zadań"
+hotkey = "ctrl+shift+esc"      # ctrl/shift/alt/win + a-z, 0-9, f1-f24, esc, enter, arrows, ...
+
+[[button]]
+label = "Kalkulator"
+launch = "calc.exe"            # program, file, folder, shell:Downloads, https://..., steam://...
+args = ""                      # optional
+```
+
+Hotkeys go through `SendInput`; Windows blocks them for windows running as administrator (UIPI)
+and the phone shows the error. Launches use `ShellExecute` on their own thread. Every press and
+its result is in the agent log.
 
 ### Charts
 

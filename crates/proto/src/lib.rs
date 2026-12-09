@@ -52,6 +52,27 @@ pub enum ServerMsg {
     },
     /// `changes` holds `(metric id, raw value)` for values that changed since the last frame.
     Frame { t_ms: u32, changes: Vec<(u16, i64)> },
+    /// Deck buttons the phone may show, sent after `Hello`. They are defined on the
+    /// PC (built-ins + deck.toml); the phone can only trigger them by id.
+    Actions(Vec<ActionDesc>),
+    /// Result of an `Invoke`. `error` is empty on success.
+    ActionDone { id: u16, ok: bool, error: String },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct ActionDesc {
+    pub id: u16,
+    pub label: String,
+    pub kind: ActionKind,
+}
+
+/// What a button does, so the phone can group and colour it.
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ActionKind {
+    Media,
+    Volume,
+    Hotkey,
+    Launch,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -62,6 +83,8 @@ pub enum ClientMsg {
     Pause,
     /// Phone battery: sent after `Hello` and whenever Android reports a change.
     Battery(BatteryInfo),
+    /// Press deck button `id` (from `Actions`).
+    Invoke { id: u16 },
 }
 
 /// Values as Android reports them (`ACTION_BATTERY_CHANGED`, `BatteryManager`).
@@ -107,12 +130,17 @@ pub fn write_msg<W: Write, T: Serialize>(w: &mut W, msg: &T, buf: &mut Vec<u8>) 
 }
 
 /// Reads one frame into `buf` (reused between calls) and decodes it.
+///
+/// `ErrorKind::InvalidData` means the whole frame was read but could not be
+/// decoded (e.g. a message from a newer peer): the stream is still in sync and
+/// the caller may skip it. Any other error means the connection is unusable.
 pub fn read_msg<R: Read, T: DeserializeOwned>(r: &mut R, buf: &mut Vec<u8>) -> io::Result<T> {
     let mut len = [0u8; 4];
     r.read_exact(&mut len)?;
     let len = u32::from_le_bytes(len) as usize;
     if len > MAX_FRAME {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "frame too large"));
+        // The body was not read, so the stream is out of sync: not InvalidData.
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, "frame too large"));
     }
     buf.resize(len, 0);
     r.read_exact(buf)?;

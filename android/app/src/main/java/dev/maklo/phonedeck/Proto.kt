@@ -53,9 +53,17 @@ object Proto {
                 }
                 ServerMsg.Frame(tMs, ids, values)
             }
-            else -> error("unknown ServerMsg variant $tag")
+            2 -> ServerMsg.Actions(
+                List(r.int()) { ActionDesc(id = r.int(), label = r.string(), kind = ActionKind.entries[r.int()]) },
+            )
+            3 -> ServerMsg.ActionDone(id = r.int(), ok = r.bool(), error = r.string())
+            // A newer agent: the frame was read whole, so it is safe to skip.
+            else -> ServerMsg.Unknown(tag)
         }
     }
+
+    /** ClientMsg::Invoke { id } */
+    fun invoke(id: Int): ByteArray = frame(byteArrayOf(3) + varint(id.toLong()))
 
     private fun frame(body: ByteArray): ByteArray {
         val n = body.size
@@ -91,6 +99,16 @@ object Proto {
         }
 
         fun int(): Int = varint().toInt()
+
+        /** postcard bool: one byte, 0 or 1. */
+        fun bool(): Boolean {
+            check(pos < len) { "truncated message" }
+            return when (buf[pos++].toInt()) {
+                0 -> false
+                1 -> true
+                else -> error("bad bool")
+            }
+        }
 
         fun zigzag(): Long {
             val z = varint()
@@ -132,4 +150,17 @@ sealed interface ServerMsg {
 
     /** `ids[i]` changed to `values[i]` (raw; real value = raw / scale). */
     class Frame(val tMs: Long, val ids: IntArray, val values: LongArray) : ServerMsg
+
+    /** Deck buttons defined on the PC. */
+    data class Actions(val actions: List<ActionDesc>) : ServerMsg
+
+    data class ActionDone(val id: Int, val ok: Boolean, val error: String) : ServerMsg
+
+    /** A message from a newer agent; ignored. */
+    data class Unknown(val tag: Int) : ServerMsg
 }
+
+/** Order must match `ActionKind` in crates/proto: the variant index is on the wire. */
+enum class ActionKind { Media, Volume, Hotkey, Launch }
+
+data class ActionDesc(val id: Int, val label: String, val kind: ActionKind)
