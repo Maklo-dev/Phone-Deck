@@ -10,18 +10,26 @@ import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Bundle
 import android.os.SystemClock
+import android.view.View
 import android.view.WindowManager
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 
-/** Bare-bones screen: connection status, wire stats and every metric as text. */
+/**
+ * Header (connection, phone battery, wire stats) over either the chart tiles
+ * or the plain text list; tap the header to switch, tap the charts to change
+ * the time window. All agent data is applied on the UI thread.
+ */
 class MainActivity : Activity(), AgentClient.Listener {
 
     private lateinit var status: TextView
     private lateinit var batteryView: TextView
     private lateinit var stats: TextView
     private lateinit var values: TextView
+    private lateinit var list: ScrollView
+    private lateinit var charts: ChartView
 
     private val client = AgentClient(INTERVAL_MS, this)
 
@@ -30,10 +38,13 @@ class MainActivity : Activity(), AgentClient.Listener {
         override fun onReceive(context: Context, intent: Intent) = onBattery(readBattery(intent))
     }
 
-    // Touched only on the client thread.
+    // UI thread only.
     private var host = ""
     private var metrics: List<MetricDesc> = emptyList()
     private var raw = LongArray(0)
+    private val indexByKey = HashMap<String, Int>()
+    private var historyKeys: Array<String> = emptyArray()
+    private var historyValues = FloatArray(0)
     private var frames = 0L
     private var bytes = 0L
     private var lastFrameAt = 0L
@@ -46,26 +57,40 @@ class MainActivity : Activity(), AgentClient.Listener {
             textSize = size
             setTextColor(color)
             typeface = Typeface.MONOSPACE
-            setPadding(0, 0, 0, 16)
+            setPadding(0, 0, 0, 6)
         }
-        status = text(14f, Color.YELLOW)
-        batteryView = text(14f, Color.GREEN)
-        stats = text(12f, Color.GRAY)
+        status = text(13f, Color.YELLOW)
+        batteryView = text(13f, Color.GREEN)
+        stats = text(11f, Color.GRAY)
         values = text(14f, Color.WHITE)
 
-        val column = LinearLayout(this).apply {
+        val header = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(32, 32, 32, 32)
             addView(status)
             addView(batteryView)
             addView(stats)
-            addView(values)
+            setOnClickListener { toggleView() }
         }
-        setContentView(ScrollView(this).apply {
+        charts = ChartView(this).apply {
+            latest = ::latest
+            setOnClickListener { cycleWindow() }
+        }
+        list = ScrollView(this).apply {
+            addView(values)
+            visibility = View.GONE
+        }
+        val content = FrameLayout(this).apply {
+            addView(charts, FrameLayout.LayoutParams(-1, -1))
+            addView(list, FrameLayout.LayoutParams(-1, -1))
+        }
+        setContentView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
             setBackgroundColor(Color.BLACK)
-            // Android 15+ draws apps edge-to-edge: keep text clear of the status/nav bars.
+            setPadding(24, 16, 24, 24)
+            // Android 15+ draws apps edge-to-edge: keep content clear of the status/nav bars.
             fitsSystemWindows = true
-            addView(column)
+            addView(header)
+            addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
         })
     }
 
@@ -82,18 +107,76 @@ class MainActivity : Activity(), AgentClient.Listener {
         super.onStop()
     }
 
+    private fun toggleView() {
+        val showList = list.visibility != View.VISIBLE
+        list.visibility = if (showList) View.VISIBLE else View.GONE
+        charts.visibility = if (showList) View.GONE else View.VISIBLE
+        if (showList) values.text = render()
+    }
+
+    /** Latest real value (raw / scale) by metric key; phone.* keys come from the phone itself. */
+    private fun latest(key: String): Float? {
+        indexByKey[key]?.let { return raw[it].toFloat() / metrics[it].scale }
+        val b = battery ?: return null
+        return when (key) {
+            "phone.battery" -> b.level.toFloat()
+            "phone.temp" -> b.tempC10 / 10f
+            else -> null
+        }
+    }
+
+    // ---- agent callbacks (client thread) -> UI thread ----
+
     override fun onStatus(text: String) {
         runOnUiThread { status.text = text }
     }
 
     override fun onHello(hello: ServerMsg.Hello) {
+        battery?.let { client.send(Proto.battery(it)) } // the agent starts every session without it
+        runOnUiThread { applyHello(hello) }
+    }
+
+    override fun onFrame(frame: ServerMsg.Frame, wireBytes: Int) {
+        runOnUiThread { applyFrame(frame, wireBytes) }
+    }
+
+    private fun applyHello(hello: ServerMsg.Hello) {
         host = hello.host
         metrics = hello.metrics
         raw = LongArray(hello.metrics.size)
+        indexByKey.clear()
+        hello.metrics.forEachIndexed { i, m -> indexByKey[m.key] = i }
+        historyKeys = Array(metrics.size + PHONE_KEYS.size) { i ->
+            if (i < metrics.size) metrics[i].key else PHONE_KEYS[i - metrics.size]
+        }
+        historyValues = FloatArray(historyKeys.size)
         frames = 0
         bytes = 0
-        battery?.let { client.send(Proto.battery(it)) } // the agent starts every session without it
+        lastFrameAt = 0
     }
+
+    private fun applyFrame(frame: ServerMsg.Frame, wireBytes: Int) {
+        for (i in frame.ids.indices) {
+            val id = frame.ids[i]
+            if (id in raw.indices) raw[id] = frame.values[i]
+        }
+        val now = SystemClock.elapsedRealtime()
+
+        for (i in metrics.indices) historyValues[i] = raw[i].toFloat() / metrics[i].scale
+        for ((k, key) in PHONE_KEYS.withIndex()) historyValues[metrics.size + k] = latest(key) ?: Float.NaN
+        History.push(now, historyKeys, historyValues)
+
+        val gap = if (lastFrameAt == 0L) 0 else now - lastFrameAt
+        lastFrameAt = now
+        frames++
+        bytes += wireBytes
+        stats.text = "PC: $host | ${metrics.size} metryk co $INTERVAL_MS ms | ramek $frames, " +
+            "śr. ${bytes / frames} B, odstęp $gap ms | dotknij: lista/wykresy"
+
+        if (list.visibility == View.VISIBLE) values.text = render() else charts.invalidate()
+    }
+
+    // ---- phone battery (UI thread: receiver runs on the main looper) ----
 
     private fun onBattery(b: PhoneBattery) {
         battery = b
@@ -144,32 +227,13 @@ class MainActivity : Activity(), AgentClient.Listener {
         else -> ""
     }
 
-    override fun onFrame(frame: ServerMsg.Frame, wireBytes: Int) {
-        for (i in frame.ids.indices) {
-            val id = frame.ids[i]
-            if (id in raw.indices) raw[id] = frame.values[i]
-        }
-        val now = SystemClock.elapsedRealtime()
-        val gap = if (lastFrameAt == 0L) 0 else now - lastFrameAt
-        lastFrameAt = now
-        frames++
-        bytes += wireBytes
-
-        val statsText = "PC: $host | ${metrics.size} metryk | co $INTERVAL_MS ms\n" +
-            "ramek: $frames | ostatnia: $wireBytes B, ${frame.ids.size} zmian | " +
-            "śr. ${bytes / frames} B/ramkę | odstęp $gap ms"
-        val valuesText = render()
-        runOnUiThread {
-            stats.text = statsText
-            values.text = valuesText
-        }
-    }
+    // ---- text list ----
 
     private fun render(): String {
         val sb = StringBuilder()
         val cores = ArrayList<String>()
-        for (m in metrics) {
-            val v = format(raw[m.id], m.scale)
+        for ((i, m) in metrics.withIndex()) {
+            val v = format(raw[i], m.scale)
             if (m.key.startsWith("cpu.core")) {
                 cores.add(v)
                 continue
@@ -192,5 +256,6 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     private companion object {
         const val INTERVAL_MS = 500
+        val PHONE_KEYS = arrayOf("phone.battery", "phone.temp")
     }
 }

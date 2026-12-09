@@ -14,7 +14,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Plug and play: agent keeps `adb reverse` alive itself, tray icon, autostart (`--install`)
 - [x] Phone battery on the phone screen, in the tray and as a charging curve in the agent log
 - [x] Shared protocol tests (golden vectors for Rust and Kotlin) and CI
-- [ ] Android app UI (tiles, charts, layouts)
+- [x] Phone-side history (last 20 min) and chart tiles drawn on a Canvas
+- [ ] Android app UI: configurable tiles and layouts
 - [ ] Notifications, media control, per-app volume, macros
 
 ## Layout
@@ -24,7 +25,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | `crates/proto` | Wire protocol shared by agent and phone |
 | `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
-| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, text screen |
+| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history (`History.kt`), chart tiles (`ChartView.kt`), text list |
 
 ## Protocol
 
@@ -141,6 +142,19 @@ adb install -r app\build\outputs\apk\debug\app-debug.apk
 Plug the phone in over USB (USB debugging on). The app connects to `127.0.0.1:47800` on the phone,
 which adb forwards to the agent. It reconnects every 2 s, and disconnects when it goes to the
 background, so the agent releases its sensors.
+
+### Charts
+
+All history and drawing live on the phone; the agent only streams current values.
+
+- `History` keeps the last 2400 samples (20 min at 500 ms) of every metric, keyed by metric name,
+  so it survives reconnects and catalog changes. Missing samples are NaN and gaps over 3 s break
+  the line (disconnect, app in the background).
+- `ChartView` draws 8 tiles by hand on a Canvas (4×2 in landscape, 2×4 in portrait): CPU with
+  per-core bars, RAM, GPU load, GPU temperature, GPU power, network, disk, phone battery. Paints
+  and the Path are reused, so drawing allocates nothing per point.
+- Tap the charts to switch the window (1 / 5 / 15 min); tap the header to switch to the text list.
+- Cost on the POCO X6 5G: ~3.9% of one core at 2 frames/s (the text list was ~2.8%).
 
 ### How the agent keeps `adb reverse` alive
 
