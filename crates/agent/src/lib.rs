@@ -10,7 +10,7 @@ mod install;
 mod sensors;
 mod tray;
 
-use deck_proto::{read_msg, write_msg, ClientMsg, ServerMsg, DEFAULT_PORT, PROTOCOL_VERSION};
+use deck_proto::{read_msg, write_msg, BatteryInfo, ClientMsg, ServerMsg, DEFAULT_PORT, PROTOCOL_VERSION};
 use sensors::{Catalog, Sensors};
 use std::io;
 use std::net::{TcpListener, TcpStream};
@@ -74,6 +74,7 @@ fn parse_args() -> Result<(Command, Options), String> {
 
 /// Entry point for both binaries. Returns the process exit code.
 pub fn run() -> i32 {
+    eco::no_inherit_std_handles();
     let (cmd, opts) = match parse_args() {
         Ok(v) => v,
         Err(e) => {
@@ -195,6 +196,28 @@ struct Control {
     alive: AtomicBool,
 }
 
+/// Shows the phone battery in the tray and logs its curve: every level or status
+/// change and every 1 °C step. The log is how we check whether the phone's own
+/// "smart charging" really stops at 80% while it sits on the PC all day.
+fn report_battery(logged: &mut Option<BatteryInfo>, b: BatteryInfo) {
+    let changed = logged.map_or(true, |p| {
+        p.level != b.level || p.status != b.status || p.plugged != b.plugged || (p.temp_c10 - b.temp_c10).abs() >= 10
+    });
+    if changed {
+        let warn = if b.temp_c10 >= 400 { "  (!) hot" } else { "" };
+        log!(
+            "phone battery: {}% {}, {:.1} °C, {:.2} V, {} mA{warn}",
+            b.level,
+            b.status_text(),
+            b.temp_c10 as f32 / 10.0,
+            b.voltage_mv as f32 / 1000.0,
+            b.current_ma
+        );
+        *logged = Some(b);
+    }
+    tray::set_phone(&format!("telefon: {}%, {:.1} °C, {}", b.level, b.temp_c10 as f32 / 10.0, b.status_text()));
+}
+
 fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io::Result<()> {
     stream.set_nodelay(true)?;
     let mut buf = Vec::with_capacity(256);
@@ -217,6 +240,7 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     let mut reader = stream.try_clone()?;
     let reader_thread = thread::spawn(move || {
         let mut buf = Vec::with_capacity(64);
+        let mut logged_battery = None;
         loop {
             match read_msg::<_, ClientMsg>(&mut reader, &mut buf) {
                 Ok(ClientMsg::Subscribe { interval_ms }) => {
@@ -224,6 +248,10 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                     reader_ctl.paused.store(false, Ordering::Release);
                 }
                 Ok(ClientMsg::Pause) => reader_ctl.paused.store(true, Ordering::Release),
+                Ok(ClientMsg::Battery(b)) => {
+                    report_battery(&mut logged_battery, b);
+                    continue; // nothing for the sampler to do
+                }
                 Err(_) => {
                     reader_ctl.alive.store(false, Ordering::Release);
                     sampler.unpark();

@@ -2,8 +2,10 @@ package dev.maklo.phonedeck
 
 import java.io.BufferedInputStream
 import java.io.DataInputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.util.concurrent.Executors
 
 /**
  * Connects to the PC agent on 127.0.0.1 (forwarded over USB by `adb reverse`)
@@ -19,6 +21,25 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
 
     @Volatile private var socket: Socket? = null
     @Volatile private var thread: Thread? = null
+    @Volatile private var out: OutputStream? = null
+
+    /** Writes happen off the UI thread (Android forbids network I/O there), one at a time. */
+    private val writer = Executors.newSingleThreadExecutor { r -> Thread(r, "agent-writer").apply { isDaemon = true } }
+
+    /** Sends one encoded message if connected; dropped otherwise (the next connect resends state). */
+    fun send(message: ByteArray) {
+        writer.execute {
+            val o = out ?: return@execute
+            try {
+                synchronized(o) {
+                    o.write(message)
+                    o.flush()
+                }
+            } catch (_: Exception) {
+                // the reader notices the broken connection and reconnects
+            }
+        }
+    }
 
     /** True only for the current worker: a quick stop()+start() must not revive the old one. */
     private val running get() = thread === Thread.currentThread()
@@ -48,9 +69,12 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                     socket = s
                     s.tcpNoDelay = true
                     s.connect(InetSocketAddress("127.0.0.1", Proto.PORT), 2000)
-                    val out = s.getOutputStream()
-                    out.write(Proto.subscribe(intervalMs))
-                    out.flush()
+                    val o = s.getOutputStream()
+                    synchronized(o) {
+                        o.write(Proto.subscribe(intervalMs))
+                        o.flush()
+                    }
+                    out = o
 
                     val input = DataInputStream(BufferedInputStream(s.getInputStream()))
                     var buf = ByteArray(4096)
@@ -79,7 +103,10 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                     }
                 }
             } finally {
-                if (running) socket = null // a stopped worker must not clear its successor's socket
+                if (running) { // a stopped worker must not clear its successor's socket
+                    socket = null
+                    out = null
+                }
             }
         }
     }

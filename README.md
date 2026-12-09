@@ -12,6 +12,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] `deck-probe`: desktop client that stands in for the phone
 - [x] Android app, basic: live text view of every metric (plain Kotlin, no AndroidX, minSdk 21)
 - [x] Plug and play: agent keeps `adb reverse` alive itself, tray icon, autostart (`--install`)
+- [x] Phone battery on the phone screen, in the tray and as a charging curve in the agent log
 - [ ] Android app UI (tiles, charts, layouts)
 - [ ] Notifications, media control, per-app volume, macros
 
@@ -32,6 +33,26 @@ Framing is `u32 LE length + postcard body`.
 2. Agent answers `Hello` with the metric catalog: `id, key, unit, scale` (real value = raw / scale).
 3. Agent streams `Frame { t_ms, changes: [(id, raw)] }` holding only the values that changed.
 4. `Pause` stops sampling entirely (phone screen off); `Subscribe` resumes.
+5. Phone sends `Battery(BatteryInfo)` after `Hello` and on every Android battery change.
+
+`crates/proto` has a golden-bytes test (`battery_wire_format_matches_android`) for the message the
+Android app encodes by hand.
+
+## Phone battery
+
+A phone that sits on a PC cable all day stays at 100% and warm, which is what wears a battery out.
+There is no Android API to stop charging without root, so the plan is:
+
+1. Use the phone's own protection if it has one. Xiaomi/POCO (HyperOS): Settings → Battery →
+   Battery protection → *Smart charging*, which "stops charging at 80% when appropriate".
+   Samsung: *Protect battery* (85%). Pixel: *Charging optimization* (80%).
+2. Verify it: the agent logs the battery curve (every level/status change, every 1 °C) to
+   `agent.log`. `ładowanie wstrzymane` (status 4 while plugged in) means the phone paused charging.
+3. Hardware fallback if the phone does not hold: a USB hub with per-port power switching. It cuts
+   data too, so the dashboard drops while the port is off.
+
+The phone app shows level, temperature, status, voltage and current; it turns yellow when charging
+above 80% and red at 40 °C or more.
 
 New metrics need no phone update: the UI is driven by the catalog.
 

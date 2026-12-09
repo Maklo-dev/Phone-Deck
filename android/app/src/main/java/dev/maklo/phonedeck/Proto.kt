@@ -18,6 +18,20 @@ object Proto {
     /** ClientMsg::Pause */
     fun pause(): ByteArray = frame(byteArrayOf(1))
 
+    /**
+     * ClientMsg::Battery(BatteryInfo). postcard: u8 is one raw byte, i16/i32 are
+     * zigzag varints, u16 a plain varint. Must match the golden bytes in
+     * crates/proto `battery_wire_format_matches_android`.
+     */
+    fun battery(b: PhoneBattery): ByteArray = frame(
+        byteArrayOf(2, b.level.coerceIn(0, 100).toByte(), b.status.toByte(), b.plugged.toByte()) +
+            varint(zigzag(b.tempC10.coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt()))) +
+            varint(b.voltageMv.coerceIn(0, 0xFFFF).toLong()) +
+            varint(zigzag(b.currentMa)),
+    )
+
+    private fun zigzag(v: Int): Long = ((v shl 1) xor (v shr 31)).toLong() and 0xFFFF_FFFFL
+
     fun decodeServer(buf: ByteArray, len: Int): ServerMsg {
         val r = Reader(buf, len)
         return when (val tag = r.int()) {
@@ -102,6 +116,16 @@ enum class MetricUnit(val suffix: String) {
 }
 
 data class MetricDesc(val id: Int, val key: String, val unit: MetricUnit, val scale: Int)
+
+/** Mirrors `BatteryInfo` in crates/proto. */
+data class PhoneBattery(
+    val level: Int,
+    val status: Int,
+    val plugged: Int,
+    val tempC10: Int,
+    val voltageMv: Int,
+    val currentMa: Int,
+)
 
 sealed interface ServerMsg {
     data class Hello(val version: Int, val host: String, val metrics: List<MetricDesc>) : ServerMsg

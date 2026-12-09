@@ -1,8 +1,13 @@
 package dev.maklo.phonedeck
 
 import android.app.Activity
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Color
 import android.graphics.Typeface
+import android.os.BatteryManager
 import android.os.Bundle
 import android.os.SystemClock
 import android.view.WindowManager
@@ -14,10 +19,16 @@ import android.widget.TextView
 class MainActivity : Activity(), AgentClient.Listener {
 
     private lateinit var status: TextView
+    private lateinit var batteryView: TextView
     private lateinit var stats: TextView
     private lateinit var values: TextView
 
     private val client = AgentClient(INTERVAL_MS, this)
+
+    @Volatile private var battery: PhoneBattery? = null
+    private val batteryReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) = onBattery(readBattery(intent))
+    }
 
     // Touched only on the client thread.
     private var host = ""
@@ -38,6 +49,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             setPadding(0, 0, 0, 16)
         }
         status = text(14f, Color.YELLOW)
+        batteryView = text(14f, Color.GREEN)
         stats = text(12f, Color.GRAY)
         values = text(14f, Color.WHITE)
 
@@ -45,6 +57,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             orientation = LinearLayout.VERTICAL
             setPadding(32, 32, 32, 32)
             addView(status)
+            addView(batteryView)
             addView(stats)
             addView(values)
         }
@@ -59,9 +72,12 @@ class MainActivity : Activity(), AgentClient.Listener {
     override fun onStart() {
         super.onStart()
         client.start()
+        // Sticky broadcast: delivers the current state at once, then every change.
+        registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
     }
 
     override fun onStop() {
+        unregisterReceiver(batteryReceiver)
         client.stop()
         super.onStop()
     }
@@ -76,6 +92,56 @@ class MainActivity : Activity(), AgentClient.Listener {
         raw = LongArray(hello.metrics.size)
         frames = 0
         bytes = 0
+        battery?.let { client.send(Proto.battery(it)) } // the agent starts every session without it
+    }
+
+    private fun onBattery(b: PhoneBattery) {
+        battery = b
+        client.send(Proto.battery(b))
+        val color = when {
+            b.tempC10 >= 400 -> Color.RED // heat is what wears a battery out fastest
+            b.status == BatteryManager.BATTERY_STATUS_CHARGING && b.level >= 80 -> Color.YELLOW
+            else -> Color.GREEN
+        }
+        batteryView.setTextColor(color)
+        batteryView.text = "telefon: %d%% | %.1f °C | %s%s | %.2f V | %d mA".format(
+            b.level,
+            b.tempC10 / 10.0,
+            statusText(b),
+            pluggedText(b.plugged),
+            b.voltageMv / 1000.0,
+            b.currentMa,
+        )
+    }
+
+    private fun readBattery(i: Intent): PhoneBattery {
+        val level = i.getIntExtra(BatteryManager.EXTRA_LEVEL, 0)
+        val scale = i.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        val currentUa = bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CURRENT_NOW)
+        return PhoneBattery(
+            level = level * 100 / scale,
+            status = i.getIntExtra(BatteryManager.EXTRA_STATUS, BatteryManager.BATTERY_STATUS_UNKNOWN),
+            plugged = i.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0),
+            tempC10 = i.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0),
+            voltageMv = i.getIntExtra(BatteryManager.EXTRA_VOLTAGE, 0),
+            currentMa = if (currentUa == Int.MIN_VALUE) 0 else currentUa / 1000,
+        )
+    }
+
+    private fun statusText(b: PhoneBattery) = when (b.status) {
+        BatteryManager.BATTERY_STATUS_CHARGING -> "ładuje"
+        BatteryManager.BATTERY_STATUS_DISCHARGING -> "rozładowuje"
+        BatteryManager.BATTERY_STATUS_NOT_CHARGING -> if (b.plugged != 0) "ładowanie wstrzymane" else "nie ładuje"
+        BatteryManager.BATTERY_STATUS_FULL -> "pełna"
+        else -> "?"
+    }
+
+    private fun pluggedText(p: Int) = when {
+        p and BatteryManager.BATTERY_PLUGGED_USB != 0 -> " (USB)"
+        p and BatteryManager.BATTERY_PLUGGED_AC != 0 -> " (ładowarka)"
+        p and BatteryManager.BATTERY_PLUGGED_WIRELESS != 0 -> " (bezprzewodowo)"
+        else -> ""
     }
 
     override fun onFrame(frame: ServerMsg.Frame, wireBytes: Int) {

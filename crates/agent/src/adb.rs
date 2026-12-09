@@ -11,7 +11,7 @@ use std::io::{self, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -77,6 +77,9 @@ fn watch(adb_exe: Option<&Path>, port: u16) {
                         let ok = Command::new(exe)
                             .arg("start-server")
                             .creation_flags(CREATE_NO_WINDOW)
+                            .stdin(Stdio::null())
+                            .stdout(Stdio::null())
+                            .stderr(Stdio::null())
                             .status()
                             .is_ok_and(|s| s.success());
                         if ok {

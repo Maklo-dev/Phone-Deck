@@ -60,6 +60,37 @@ pub enum ClientMsg {
     Subscribe { interval_ms: u32 },
     /// Stop sampling entirely (e.g. phone screen off). Resume with `Subscribe`.
     Pause,
+    /// Phone battery: sent after `Hello` and whenever Android reports a change.
+    Battery(BatteryInfo),
+}
+
+/// Values as Android reports them (`ACTION_BATTERY_CHANGED`, `BatteryManager`).
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BatteryInfo {
+    /// Percent, 0..=100.
+    pub level: u8,
+    /// `BATTERY_STATUS_*`: 2 charging, 3 discharging, 4 not charging (e.g. paused at 80%), 5 full.
+    pub status: u8,
+    /// `BATTERY_PLUGGED_*` bits: 0 none, 1 AC, 2 USB, 4 wireless.
+    pub plugged: u8,
+    /// Tenths of °C.
+    pub temp_c10: i16,
+    pub voltage_mv: u16,
+    /// `BATTERY_PROPERTY_CURRENT_NOW` in mA. The sign convention differs between vendors.
+    pub current_ma: i32,
+}
+
+impl BatteryInfo {
+    pub fn status_text(&self) -> &'static str {
+        match self.status {
+            2 => "ładuje",
+            3 => "rozładowuje",
+            4 if self.plugged != 0 => "ładowanie wstrzymane",
+            4 => "nie ładuje",
+            5 => "pełna",
+            _ => "nieznany",
+        }
+    }
 }
 
 /// Serializes `msg` into `buf` (reused between calls) and writes one frame.
@@ -95,6 +126,25 @@ fn io_err(e: postcard::Error) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Exact bytes the Android app (Proto.battery) must produce for this message.
+    #[test]
+    fn battery_wire_format_matches_android() {
+        let msg = ClientMsg::Battery(BatteryInfo {
+            level: 75,
+            status: 2,
+            plugged: 2,
+            temp_c10: 324,
+            voltage_mv: 4104,
+            current_ma: -450,
+        });
+        let mut wire = Vec::new();
+        write_msg(&mut wire, &msg, &mut Vec::new()).unwrap();
+        // variant 2, u8 x3 raw, i16 zigzag 648, u16 varint 4104, i32 zigzag 899
+        let body = [0x02, 75, 2, 2, 0x88, 0x05, 0x88, 0x20, 0x83, 0x07];
+        assert_eq!(&wire[..4], &(body.len() as u32).to_le_bytes());
+        assert_eq!(&wire[4..], &body);
+    }
 
     #[test]
     fn frame_roundtrip_is_compact() {

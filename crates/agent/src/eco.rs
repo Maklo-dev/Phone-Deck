@@ -5,6 +5,8 @@
 //! CPU may stay in lower clocks while running our code.
 
 use std::ffi::c_void;
+use windows::Win32::Foundation::{SetHandleInformation, HANDLE_FLAGS, HANDLE_FLAG_INHERIT};
+use windows::Win32::System::Console::{GetStdHandle, STD_ERROR_HANDLE, STD_INPUT_HANDLE, STD_OUTPUT_HANDLE};
 use windows::Win32::System::ProcessStatus::EmptyWorkingSet;
 use windows::Win32::System::WindowsProgramming::QueryThreadCycleTime;
 use windows::Win32::System::Threading::{
@@ -34,6 +36,22 @@ pub fn enable() {
         }
         // Below normal, not idle: under 100% game load we still want readings to arrive.
         let _ = SetPriorityClass(proc, BELOW_NORMAL_PRIORITY_CLASS);
+    }
+}
+
+/// Stops child processes (the agent started by `--install`, `adb start-server`
+/// and the adb server it forks) from inheriting our stdin/stdout/stderr.
+/// Windows hands every inheritable handle to children, whatever `Stdio` says;
+/// an inherited pipe keeps the caller's pipeline (`... | Select-Object`) open forever.
+pub fn no_inherit_std_handles() {
+    for which in [STD_INPUT_HANDLE, STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+        unsafe {
+            if let Ok(h) = GetStdHandle(which) {
+                if !h.is_invalid() && !h.0.is_null() {
+                    let _ = SetHandleInformation(h, HANDLE_FLAG_INHERIT.0, HANDLE_FLAGS(0));
+                }
+            }
+        }
     }
 }
 
