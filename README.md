@@ -11,6 +11,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Wire protocol (self-describing catalog + delta frames, postcard)
 - [x] `deck-probe`: desktop client that stands in for the phone
 - [x] Android app, basic: live text view of every metric (plain Kotlin, no AndroidX, minSdk 21)
+- [x] Plug and play: agent keeps `adb reverse` alive itself, tray icon, autostart (`--install`)
 - [ ] Android app UI (tiles, charts, layouts)
 - [ ] Notifications, media control, per-app volume, macros
 
@@ -19,7 +20,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | Crate | What it is |
 |---|---|
 | `crates/proto` | Wire protocol shared by agent and phone |
-| `crates/agent` | Windows agent: sensors, EcoQoS, TCP server on `127.0.0.1:47800` |
+| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
 | `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, text screen |
 
@@ -61,7 +62,7 @@ prints the cost of each sensor in CPU cycles actually executed.
 | CPU per sample, every 1000 ms | 2.6-3.0 M cycles | ~1.5 M cycles |
 | GPU sensor | 1.9 M cycles | 0.36-0.48 M |
 | Disk sensor | 0.45 M cycles (PDH) | 0.04 M (ioctl) |
-| RAM, no phone connected | 38 MB WS / 29 MB private | **0.2 MB / 1.0 MB** |
+| RAM, no phone connected | 38 MB WS / 29 MB private | **0.2 MB / 1.0 MB** (0.7 / 2.2 MB with tray + adb watcher) |
 | RAM, after the phone left | 38 MB / 29 MB | 0.5 MB / 1.7 MB |
 | RAM, streaming | 38 MB / 29 MB | 26 MB / 22 MB (mostly NVML) |
 
@@ -73,10 +74,26 @@ has no cheaper public API for interface counters.
 
 ```powershell
 cargo build --release
-.\target\release\deck-agent.exe          # optional: port as first argument, --no-eco
+.\target\release\deck-agent.exe          # console run; --help lists the options
 .\target\release\deck-agent.exe --bench  # per-sensor cost: [interval_ms=250] [rounds=40]
 .\target\release\deck-probe.exe 500 10   # interval_ms, seconds, [--quiet] [--port N]
 ```
+
+Agent options: `--port N`, `--adb PATH`, `--no-adb`, `--no-tray`, `--no-eco`, `--install`, `--uninstall`.
+Only one agent runs at a time: a second copy cannot bind the port and exits.
+
+### Install (autostart)
+
+```powershell
+.\target\release\deck-agent.exe --install --adb W:\path\to\platform-tools\adb.exe
+```
+
+Copies `deck-agentw.exe` to `%LOCALAPPDATA%\PhoneDeck` (so it never locks `target\release`), adds
+`HKCU\...\CurrentVersion\Run\PhoneDeckAgent` and starts it. No admin needed. Without `--adb` it looks
+for adb in `DECK_ADB`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk` and `PATH`.
+The tray icon shows phone and adb status, opens the log (`%LOCALAPPDATA%\PhoneDeck\agent.log`)
+and quits the agent. To update: quit from the tray, run `--install` again. `--uninstall` removes the
+autostart entry.
 
 ### Phone app
 
@@ -88,12 +105,15 @@ cd android
 adb install -r app\build\outputs\apk\debug\app-debug.apk
 ```
 
-Phone over USB (USB debugging on):
+Plug the phone in over USB (USB debugging on). The app connects to `127.0.0.1:47800` on the phone,
+which adb forwards to the agent. It reconnects every 2 s, and disconnects when it goes to the
+background, so the agent releases its sensors.
 
-```powershell
-adb reverse tcp:47800 tcp:47800
-```
+### How the agent keeps `adb reverse` alive
 
-The app connects to `127.0.0.1:47800` on the phone, which adb forwards to the agent. It reconnects
-every 2 s, and disconnects when it goes to the background, so the agent releases its sensors.
-`adb reverse` has to be set again after the phone is unplugged.
+The agent talks to the adb server's own protocol on `127.0.0.1:5037` (`host:track-devices-l`), which
+pushes the device list on every change, so it waits in a blocking read instead of polling. When a
+phone turns `device` (plugged in, authorized, or the adb server restarted) it sends
+`host:transport:<serial>` + `reverse:forward:tcp:47800;tcp:47800`. If no adb server is running it
+starts one (`adb start-server`, at most once per 10 s). Measured: after `adb kill-server` the phone
+is streaming again in ~7 s, ~5 s of which is adb starting up.

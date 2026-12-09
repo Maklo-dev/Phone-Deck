@@ -1,33 +1,127 @@
+//! Phone Deck PC agent. Two thin binaries share this library:
+//! `deck-agent` (console, for development and `--bench`) and
+//! `deck-agentw` (no window, started with Windows by `--install`).
+
+#[macro_use]
+mod logging;
+mod adb;
 mod eco;
+mod install;
 mod sensors;
+mod tray;
 
 use deck_proto::{read_msg, write_msg, ClientMsg, ServerMsg, DEFAULT_PORT, PROTOCOL_VERSION};
 use sensors::{Catalog, Sensors};
 use std::io;
 use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-fn main() -> io::Result<()> {
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
-    if let Some(i) = args.iter().position(|a| a == "--no-eco") {
-        args.remove(i);
-    } else {
+const USAGE: &str = "\
+usage: deck-agent [options]
+  --port N          TCP port on 127.0.0.1 (default 47800)
+  --adb PATH        adb.exe to use (default: DECK_ADB, ANDROID_HOME, PATH)
+  --no-adb          do not watch adb / set up `adb reverse`
+  --no-tray         no tray icon
+  --no-eco          no EcoQoS / low priority
+  --install         copy deck-agentw.exe to %LOCALAPPDATA%\\PhoneDeck, start it with Windows
+  --uninstall       remove the autostart entry
+  --bench [ms] [n]  cost of each sensor per sample";
+
+pub struct Options {
+    pub port: u16,
+    pub adb: Option<PathBuf>,
+    pub no_adb: bool,
+    pub no_tray: bool,
+    pub no_eco: bool,
+}
+
+enum Command {
+    Run,
+    Install,
+    Uninstall,
+    Bench(u64, u32),
+}
+
+fn parse_args() -> Result<(Command, Options), String> {
+    let mut opts = Options { port: DEFAULT_PORT, adb: None, no_adb: false, no_tray: false, no_eco: false };
+    let mut cmd = Command::Run;
+    let mut it = std::env::args().skip(1).peekable();
+    while let Some(a) = it.next() {
+        match a.as_str() {
+            "--port" => opts.port = it.next().and_then(|v| v.parse().ok()).ok_or("--port needs a number")?,
+            "--adb" => opts.adb = Some(it.next().ok_or("--adb needs a path")?.into()),
+            "--no-adb" => opts.no_adb = true,
+            "--no-tray" => opts.no_tray = true,
+            "--no-eco" => opts.no_eco = true,
+            "--install" => cmd = Command::Install,
+            "--uninstall" => cmd = Command::Uninstall,
+            "--bench" => {
+                let mut num = |d| it.next_if(|v| v.parse::<u64>().is_ok()).map_or(d, |v| v.parse().unwrap());
+                let interval = num(250);
+                let rounds = num(40) as u32;
+                cmd = Command::Bench(interval, rounds);
+            }
+            "-h" | "--help" => return Err(String::new()),
+            other => return Err(format!("unknown option: {other}")),
+        }
+    }
+    Ok((cmd, opts))
+}
+
+/// Entry point for both binaries. Returns the process exit code.
+pub fn run() -> i32 {
+    let (cmd, opts) = match parse_args() {
+        Ok(v) => v,
+        Err(e) => {
+            if !e.is_empty() {
+                eprintln!("{e}");
+            }
+            eprintln!("{USAGE}");
+            return 2;
+        }
+    };
+    match cmd {
+        Command::Install => return install::install(opts.adb.as_deref()),
+        Command::Uninstall => return install::uninstall(),
+        Command::Bench(interval, rounds) => {
+            if !opts.no_eco {
+                eco::enable();
+            }
+            bench(interval, rounds);
+            return 0;
+        }
+        Command::Run => {}
+    }
+
+    logging::init();
+    if !opts.no_eco {
         eco::enable();
     }
-    if args.first().map(String::as_str) == Some("--bench") {
-        let interval = args.get(1).and_then(|v| v.parse().ok()).unwrap_or(250);
-        let rounds = args.get(2).and_then(|v| v.parse().ok()).unwrap_or(40);
-        bench(interval, rounds);
-        return Ok(());
-    }
-    let port = args.first().and_then(|p| p.parse().ok()).unwrap_or(DEFAULT_PORT);
 
-    // Loopback only: the phone reaches it through `adb reverse tcp:47800 tcp:47800`.
-    let listener = TcpListener::bind(("127.0.0.1", port))?;
-    eprintln!("deck-agent: listening on 127.0.0.1:{port}");
+    // Loopback only: the phone reaches it through `adb reverse`. The port also
+    // makes the agent single-instance: a second copy fails to bind and exits.
+    let listener = match TcpListener::bind(("127.0.0.1", opts.port)) {
+        Ok(l) => l,
+        Err(e) => {
+            log!("cannot listen on 127.0.0.1:{} ({e}); is the agent already running?", opts.port);
+            return 1;
+        }
+    };
+    log!("listening on 127.0.0.1:{}", opts.port);
+
+    if !opts.no_tray {
+        tray::spawn();
+    }
+    if !opts.no_adb {
+        adb::spawn_watcher(opts.adb.clone().or_else(adb::find_adb), opts.port);
+    } else {
+        tray::set_adb("adb: wyłączony (--no-adb)");
+    }
+    tray::set_phone("czeka na telefon");
     eco::trim_memory();
 
     // Blocking accept: with no phone connected the agent does zero work and
@@ -39,23 +133,25 @@ fn main() -> io::Result<()> {
                 let t = Instant::now();
                 let mut catalog = Catalog::default();
                 let mut sensors = Sensors::new(&mut catalog);
-                eprintln!(
-                    "deck-agent: client {peer:?} connected, {} metrics from [{}] ready in {:.0} ms",
+                log!(
+                    "client {peer:?} connected, {} metrics from [{}] ready in {:.0} ms",
                     catalog.descs.len(),
                     sensors.describe(),
                     t.elapsed().as_secs_f64() * 1e3
                 );
+                tray::set_phone("telefon połączony");
                 if let Err(e) = serve(s, &catalog, &mut sensors) {
-                    eprintln!("deck-agent: client {peer:?} dropped: {e}");
+                    log!("client {peer:?} dropped: {e}");
                 }
                 drop(sensors);
                 eco::trim_memory();
-                eprintln!("deck-agent: client {peer:?} gone, sensors released");
+                tray::set_phone("czeka na telefon");
+                log!("client {peer:?} gone, sensors released");
             }
-            Err(e) => eprintln!("deck-agent: accept failed: {e}"),
+            Err(e) => log!("accept failed: {e}"),
         }
     }
-    Ok(())
+    0
 }
 
 /// `deck-agent --bench [interval_ms] [rounds]`: cost of each sensor per sample.
