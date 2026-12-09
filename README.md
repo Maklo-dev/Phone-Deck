@@ -17,7 +17,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Phone-side history (last 20 min) and chart tiles drawn on a Canvas
 - [ ] Android app UI: configurable tiles and layouts
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
-- [ ] Now playing (SMTC), per-app volume (WASAPI), notifications
+- [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
+- [ ] Windows notifications (needs package identity, see below)
 
 ## Layout
 
@@ -39,6 +40,10 @@ Framing is `u32 LE length + postcard body`.
 5. Phone sends `Battery(BatteryInfo)` after `Hello` and on every Android battery change.
 6. Agent sends `Actions([ActionDesc])` after `Hello`; phone sends `Invoke { id }`, agent answers
    `ActionDone { id, ok, error }`.
+7. Agent sends `Media(Option<MediaInfo>)` on connect and on every change of what is playing.
+8. Phone sends `GetAudio` (only while its mixer page is open), `SetVolume { pid, volume }`,
+   `SetMute { pid, muted }`; agent answers each with `Audio(AudioState)`. `pid = u32::MAX` is the
+   master volume, `pid = 0` the Windows system sounds.
 
 Both ends skip a whole frame they cannot decode instead of dropping the connection, so a newer
 app or agent with extra messages still works with an older peer.
@@ -174,6 +179,24 @@ args = ""                      # optional
 Hotkeys go through `SendInput`; Windows blocks them for windows running as administrator (UIPI)
 and the phone shows the error. Launches use `ShellExecute` on their own thread. Every press and
 its result is in the agent log.
+
+### Now playing and volume mixer
+
+- **Now playing** comes from the Windows media session manager (the same data as the media flyout
+  by the volume OSD): app, title, artist, play state, position and length. The agent hooks the
+  session's events and sleeps until Windows reports a change; while a track plays the phone
+  advances the progress bar itself, so nothing is sent every second. App ids are turned into the
+  Start-menu name (`1758567194` -> "Przeglądarka Opera GX").
+- **Mixer**: master volume of the default output and every app with an audio session, each with
+  a slider and mute. The phone asks every 2 s and only while the page is open; the default device
+  is looked up on each call, so switching to headphones just works.
+- `deck-agent --media` and `deck-agent --audio` print both from the console.
+
+### Crash reports
+
+The windowless agent has no console, so a vectored exception handler and a panic hook write
+crashes with a backtrace to `agent.log`. For function names, build with
+`CARGO_PROFILE_RELEASE_DEBUG=line-tables-only CARGO_PROFILE_RELEASE_STRIP=none`.
 
 ### Charts
 

@@ -9,6 +9,8 @@ import android.graphics.Color
 import android.graphics.Typeface
 import android.os.BatteryManager
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.View
 import android.view.WindowManager
@@ -32,7 +34,10 @@ class MainActivity : Activity(), AgentClient.Listener {
     private lateinit var list: ScrollView
     private lateinit var charts: ChartView
     private lateinit var deck: DeckView
+    private lateinit var nowPlaying: NowPlayingView
+    private lateinit var mixer: MixerView
     private lateinit var pages: List<View>
+    private val ui = Handler(Looper.getMainLooper())
     private val tabs = ArrayList<TextView>()
 
     private val client = AgentClient(INTERVAL_MS, this)
@@ -81,15 +86,26 @@ class MainActivity : Activity(), AgentClient.Listener {
         deck = DeckView(this).apply {
             onPress = { id -> client.send(Proto.invoke(id)) }
         }
+        nowPlaying = NowPlayingView(this)
+        val deckPage = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            val dp = resources.displayMetrics.density
+            addView(nowPlaying, LinearLayout.LayoutParams(-1, (108 * dp).toInt()).apply { bottomMargin = (8 * dp).toInt() })
+            addView(deck, LinearLayout.LayoutParams(-1, 0, 1f))
+        }
+        mixer = MixerView(this).apply {
+            onVolume = { pid, v -> client.send(Proto.setVolume(pid, v)) }
+            onMute = { pid, m -> client.send(Proto.setMute(pid, m)) }
+        }
         list = ScrollView(this).apply { addView(values) }
-        pages = listOf(charts, deck, list)
+        pages = listOf(charts, deckPage, mixer, list)
         val content = FrameLayout(this).apply {
             pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) }
         }
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 4, 0, 12)
-            for ((i, name) in listOf("Wykresy", "Deck", "Lista").withIndex()) {
+            for ((i, name) in listOf("Wykresy", "Deck", "Głośność", "Lista").withIndex()) {
                 val tab = TextView(this@MainActivity).apply {
                     text = name
                     textSize = 15f
@@ -118,9 +134,11 @@ class MainActivity : Activity(), AgentClient.Listener {
         client.start()
         // Sticky broadcast: delivers the current state at once, then every change.
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        if (mixer.visibility == View.VISIBLE) pollMixer.run()
     }
 
     override fun onStop() {
+        ui.removeCallbacks(pollMixer)
         unregisterReceiver(batteryReceiver)
         client.stop()
         super.onStop()
@@ -133,6 +151,16 @@ class MainActivity : Activity(), AgentClient.Listener {
             t.setBackgroundColor(if (i == index) 0xFF2A2A2A.toInt() else Color.TRANSPARENT)
         }
         if (list.visibility == View.VISIBLE) values.text = render()
+        ui.removeCallbacks(pollMixer)
+        if (mixer.visibility == View.VISIBLE) pollMixer.run()
+    }
+
+    /** The PC reads its mixer only while this page is open: ask every 2 s, stop when it is hidden. */
+    private val pollMixer = object : Runnable {
+        override fun run() {
+            client.send(Proto.getAudio())
+            ui.postDelayed(this, 2_000)
+        }
     }
 
     /** Latest real value (raw / scale) by metric key; phone.* keys come from the phone itself. */
@@ -170,6 +198,14 @@ class MainActivity : Activity(), AgentClient.Listener {
             deck.showResult(done.id, done.ok)
             if (!done.ok) Toast.makeText(this, done.error, Toast.LENGTH_LONG).show()
         }
+    }
+
+    override fun onMedia(info: MediaInfo?) {
+        runOnUiThread { nowPlaying.set(info) }
+    }
+
+    override fun onAudio(state: AudioState) {
+        runOnUiThread { mixer.set(state) }
     }
 
     private fun applyHello(hello: ServerMsg.Hello) {

@@ -83,6 +83,40 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun media() {
+        assertEquals(
+            ServerMsg.Media(MediaInfo("Spotify", "Żółta łódź", "Zespół", true, 83_500, 245_000)),
+            decode("server_media"),
+        )
+        assertEquals(ServerMsg.Media(null), decode("server_media_none"))
+    }
+
+    @Test
+    fun audio() {
+        assertEquals(
+            ServerMsg.Audio(
+                AudioState(
+                    master = 42,
+                    masterMuted = false,
+                    apps = listOf(
+                        AudioApp(0, "Dźwięki systemowe", 100, muted = false, active = false),
+                        AudioApp(31_337, "Spotify", 65, muted = true, active = true),
+                    ),
+                ),
+            ),
+            decode("server_audio"),
+        )
+    }
+
+    @Test
+    fun mixerCommands() {
+        assertArrayEquals(vector("client_get_audio"), Proto.getAudio())
+        assertArrayEquals(vector("client_set_volume_master"), Proto.setVolume(Proto.MASTER_VOLUME, 30))
+        assertArrayEquals(vector("client_set_volume_app"), Proto.setVolume(31_337, 100))
+        assertArrayEquals(vector("client_set_mute"), Proto.setMute(31_337, true))
+    }
+
+    @Test
     fun invoke() {
         assertArrayEquals(vector("client_invoke"), Proto.invoke(300))
     }

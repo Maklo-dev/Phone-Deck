@@ -10,7 +10,8 @@
 //! then make the Kotlin side pass: `cd android; .\gradlew.bat testDebugUnitTest`.
 
 use deck_proto::{
-    read_msg, write_msg, ActionDesc, ActionKind, BatteryInfo, ClientMsg, MetricDesc, ServerMsg, Unit, PROTOCOL_VERSION,
+    read_msg, write_msg, ActionDesc, ActionKind, AudioApp, AudioState, BatteryInfo, ClientMsg, MediaInfo, MetricDesc,
+    ServerMsg, Unit, MASTER_VOLUME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -71,7 +72,34 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             "server_action_done_error",
             enc(&ServerMsg::ActionDone { id: 300, ok: false, error: "nie można uruchomić: brak pliku".into() }),
         ),
+        (
+            "server_media",
+            enc(&ServerMsg::Media(Some(MediaInfo {
+                app: "Spotify".into(),
+                title: "Żółta łódź".into(),
+                artist: "Zespół".into(),
+                playing: true,
+                position_ms: 83_500,
+                duration_ms: 245_000,
+            }))),
+        ),
+        ("server_media_none", enc(&ServerMsg::Media(None))),
+        (
+            "server_audio",
+            enc(&ServerMsg::Audio(AudioState {
+                master: 42,
+                master_muted: false,
+                apps: vec![
+                    AudioApp { pid: 0, name: "Dźwięki systemowe".into(), volume: 100, muted: false, active: false },
+                    AudioApp { pid: 31_337, name: "Spotify".into(), volume: 65, muted: true, active: true },
+                ],
+            })),
+        ),
         ("client_subscribe", enc(&ClientMsg::Subscribe { interval_ms: 500 })),
+        ("client_get_audio", enc(&ClientMsg::GetAudio)),
+        ("client_set_volume_master", enc(&ClientMsg::SetVolume { pid: MASTER_VOLUME, volume: 30 })),
+        ("client_set_volume_app", enc(&ClientMsg::SetVolume { pid: 31_337, volume: 100 })),
+        ("client_set_mute", enc(&ClientMsg::SetMute { pid: 31_337, muted: true })),
         ("client_subscribe_max", enc(&ClientMsg::Subscribe { interval_ms: 60_000 })),
         ("client_pause", enc(&ClientMsg::Pause)),
         ("client_invoke", enc(&ClientMsg::Invoke { id: 300 })),

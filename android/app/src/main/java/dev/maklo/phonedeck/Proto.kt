@@ -57,6 +57,26 @@ object Proto {
                 List(r.int()) { ActionDesc(id = r.int(), label = r.string(), kind = ActionKind.entries[r.int()]) },
             )
             3 -> ServerMsg.ActionDone(id = r.int(), ok = r.bool(), error = r.string())
+            4 -> ServerMsg.Media(
+                if (!r.bool()) null // postcard Option: 0 = None, 1 = Some + value
+                else MediaInfo(
+                    app = r.string(),
+                    title = r.string(),
+                    artist = r.string(),
+                    playing = r.bool(),
+                    positionMs = r.varint(),
+                    durationMs = r.varint(),
+                ),
+            )
+            5 -> ServerMsg.Audio(
+                AudioState(
+                    master = r.u8(),
+                    masterMuted = r.bool(),
+                    apps = List(r.int()) {
+                        AudioApp(pid = r.varint(), name = r.string(), volume = r.u8(), muted = r.bool(), active = r.bool())
+                    },
+                ),
+            )
             // A newer agent: the frame was read whole, so it is safe to skip.
             else -> ServerMsg.Unknown(tag)
         }
@@ -64,6 +84,20 @@ object Proto {
 
     /** ClientMsg::Invoke { id } */
     fun invoke(id: Int): ByteArray = frame(byteArrayOf(3) + varint(id.toLong()))
+
+    /** `pid` meaning the master volume (u32::MAX in Rust). */
+    const val MASTER_VOLUME = 0xFFFF_FFFFL
+
+    /** ClientMsg::GetAudio */
+    fun getAudio(): ByteArray = frame(byteArrayOf(4))
+
+    /** ClientMsg::SetVolume { pid, volume } (volume is a u8: one raw byte). */
+    fun setVolume(pid: Long, volume: Int): ByteArray =
+        frame(byteArrayOf(5) + varint(pid) + byteArrayOf(volume.coerceIn(0, 100).toByte()))
+
+    /** ClientMsg::SetMute { pid, muted } */
+    fun setMute(pid: Long, muted: Boolean): ByteArray =
+        frame(byteArrayOf(6) + varint(pid) + byteArrayOf(if (muted) 1 else 0))
 
     private fun frame(body: ByteArray): ByteArray {
         val n = body.size
@@ -99,6 +133,12 @@ object Proto {
         }
 
         fun int(): Int = varint().toInt()
+
+        /** postcard u8: one raw byte (not a varint). */
+        fun u8(): Int {
+            check(pos < len) { "truncated message" }
+            return buf[pos++].toInt() and 0xFF
+        }
 
         /** postcard bool: one byte, 0 or 1. */
         fun bool(): Boolean {
@@ -156,6 +196,11 @@ sealed interface ServerMsg {
 
     data class ActionDone(val id: Int, val ok: Boolean, val error: String) : ServerMsg
 
+    /** What the PC plays; null when nothing does. */
+    data class Media(val info: MediaInfo?) : ServerMsg
+
+    data class Audio(val state: AudioState) : ServerMsg
+
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg
 }
@@ -164,3 +209,18 @@ sealed interface ServerMsg {
 enum class ActionKind { Media, Volume, Hotkey, Launch }
 
 data class ActionDesc(val id: Int, val label: String, val kind: ActionKind)
+
+/** Mirrors `MediaInfo`; while `playing` the phone advances `positionMs` itself. */
+data class MediaInfo(
+    val app: String,
+    val title: String,
+    val artist: String,
+    val playing: Boolean,
+    val positionMs: Long,
+    val durationMs: Long,
+)
+
+data class AudioState(val master: Int, val masterMuted: Boolean, val apps: List<AudioApp>)
+
+/** `pid` 0 is Windows system sounds. */
+data class AudioApp(val pid: Long, val name: String, val volume: Int, val muted: Boolean, val active: Boolean)

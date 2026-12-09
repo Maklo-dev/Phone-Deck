@@ -62,12 +62,15 @@ class DeckView(context: Context) : View(context) {
             cells = emptyArray()
             return
         }
-        val cols = if (width > height) 5 else 3
-        val rows = (n + cols - 1) / cols
         val gap = 8 * dp
+        val minH = 56 * dp
+        // Start from a comfortable grid; add columns until every button fits on screen.
+        var cols = if (width > height) 5 else 3
+        while (cols < n && ((n + cols - 1) / cols) * (minH + gap) - gap > height) cols++
+        val rows = (n + cols - 1) / cols
         val cw = (width - gap * (cols - 1)) / cols
         // Fill the height, but keep buttons button-sized when there are only a few.
-        val ch = ((height - gap * (rows - 1)) / rows).coerceAtMost(cw * 0.75f).coerceAtLeast(56 * dp)
+        val ch = ((height - gap * (rows - 1)) / rows).coerceAtMost(cw * 0.75f)
         cells = Array(n) { i ->
             val l = (i % cols) * (cw + gap)
             val t = (i / cols) * (ch + gap)

@@ -19,6 +19,8 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         fun onFrame(frame: ServerMsg.Frame, wireBytes: Int)
         fun onActions(actions: List<ActionDesc>)
         fun onActionDone(done: ServerMsg.ActionDone)
+        fun onMedia(info: MediaInfo?)
+        fun onAudio(state: AudioState)
     }
 
     @Volatile private var socket: Socket? = null
@@ -93,6 +95,8 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.Frame -> listener.onFrame(msg, len + 4)
                             is ServerMsg.Actions -> listener.onActions(msg.actions)
                             is ServerMsg.ActionDone -> listener.onActionDone(msg)
+                            is ServerMsg.Media -> listener.onMedia(msg.info)
+                            is ServerMsg.Audio -> listener.onAudio(msg.state)
                             is ServerMsg.Unknown -> {}
                         }
                     }

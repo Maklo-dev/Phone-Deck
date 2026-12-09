@@ -57,6 +57,48 @@ pub enum ServerMsg {
     Actions(Vec<ActionDesc>),
     /// Result of an `Invoke`. `error` is empty on success.
     ActionDone { id: u16, ok: bool, error: String },
+    /// What Windows reports as playing (media session); `None` when nothing is.
+    /// Sent on connect and on every change, never on a timer.
+    Media(Option<MediaInfo>),
+    /// Volume mixer: the answer to `GetAudio`, `SetVolume` and `SetMute`.
+    Audio(AudioState),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct MediaInfo {
+    /// Source app, e.g. "Spotify".
+    pub app: String,
+    pub title: String,
+    pub artist: String,
+    pub playing: bool,
+    /// Position when this message was built. While `playing`, the phone advances it itself.
+    pub position_ms: u32,
+    /// 0 when the app does not report a length (e.g. live streams).
+    pub duration_ms: u32,
+}
+
+/// `pid` value that means the master (endpoint) volume.
+pub const MASTER_VOLUME: u32 = u32::MAX;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AudioState {
+    /// Percent, 0..=100.
+    pub master: u8,
+    pub master_muted: bool,
+    pub apps: Vec<AudioApp>,
+}
+
+/// One process in the mixer (all of its audio sessions together).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct AudioApp {
+    /// Process id; 0 is Windows system sounds.
+    pub pid: u32,
+    pub name: String,
+    /// Percent, 0..=100.
+    pub volume: u8,
+    pub muted: bool,
+    /// Currently producing sound.
+    pub active: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -85,6 +127,11 @@ pub enum ClientMsg {
     Battery(BatteryInfo),
     /// Press deck button `id` (from `Actions`).
     Invoke { id: u16 },
+    /// Ask for the volume mixer (the phone does this only while its mixer page is open).
+    GetAudio,
+    /// Set a volume in percent; `pid` is an app from `AudioState` or [`MASTER_VOLUME`].
+    SetVolume { pid: u32, volume: u8 },
+    SetMute { pid: u32, muted: bool },
 }
 
 /// Values as Android reports them (`ACTION_BATTERY_CHANGED`, `BatteryManager`).

@@ -6,8 +6,11 @@
 mod logging;
 mod actions;
 mod adb;
+mod audio;
+mod crash;
 mod eco;
 mod install;
+mod media;
 mod sensors;
 mod tray;
 
@@ -28,6 +31,8 @@ usage: deck-agent [options]
   --no-adb          do not watch adb / set up `adb reverse`
   --no-tray         no tray icon
   --no-eco          no EcoQoS / low priority
+  --audio           print the volume mixer and exit
+  --media           print what is playing and exit
   --install         copy deck-agentw.exe to %LOCALAPPDATA%\\PhoneDeck, start it with Windows
   --uninstall       remove the autostart entry
   --bench [ms] [n]  cost of each sensor per sample";
@@ -42,6 +47,8 @@ pub struct Options {
 
 enum Command {
     Run,
+    Audio,
+    Media,
     Install,
     Uninstall,
     Bench(u64, u32),
@@ -58,6 +65,8 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--no-adb" => opts.no_adb = true,
             "--no-tray" => opts.no_tray = true,
             "--no-eco" => opts.no_eco = true,
+            "--audio" => cmd = Command::Audio,
+            "--media" => cmd = Command::Media,
             "--install" => cmd = Command::Install,
             "--uninstall" => cmd = Command::Uninstall,
             "--bench" => {
@@ -87,6 +96,27 @@ pub fn run() -> i32 {
         }
     };
     match cmd {
+        Command::Audio => {
+            audio::init_thread();
+            return match audio::state() {
+                Ok(s) => {
+                    println!("master {}%{}", s.master, if s.master_muted { " (muted)" } else { "" });
+                    for a in s.apps {
+                        let flags = format!("{}{}", if a.active { " playing" } else { "" }, if a.muted { " muted" } else { "" });
+                        println!("  {:>6}  {:<24} {:>3}%{flags}", a.pid, a.name, a.volume);
+                    }
+                    0
+                }
+                Err(e) => {
+                    eprintln!("mixer unavailable: {e}");
+                    1
+                }
+            };
+        }
+        Command::Media => {
+            println!("{}", media::describe_now());
+            return 0;
+        }
         Command::Install => return install::install(opts.adb.as_deref()),
         Command::Uninstall => return install::uninstall(),
         Command::Bench(interval, rounds) => {
@@ -100,6 +130,15 @@ pub fn run() -> i32 {
     }
 
     logging::init();
+    crash::install();
+    // windows-rs caches WinRT activation factories for the whole process. When
+    // the last thread of the multithreaded COM apartment exits (media and reader
+    // threads end with every phone session), Windows tears the apartment down
+    // and those cached pointers dangle: the next session crashed in RequestAsync.
+    // Keep the apartment alive for as long as the agent runs.
+    unsafe {
+        let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
+    }
     if !opts.no_eco {
         eco::enable();
     }
@@ -244,6 +283,15 @@ fn invoke(deck: &Arc<Vec<actions::Action>>, id: u16, out: &Arc<Mutex<TcpStream>>
     }
 }
 
+fn send_audio(out: &Mutex<TcpStream>) {
+    match audio::state() {
+        Ok(state) => {
+            let _ = write_msg(&mut *out.lock().unwrap(), &ServerMsg::Audio(state), &mut Vec::new());
+        }
+        Err(e) => log!("audio: cannot read the mixer: {e}"),
+    }
+}
+
 fn reply(out: &Mutex<TcpStream>, id: u16, result: Result<(), String>) {
     let msg = ServerMsg::ActionDone { id, ok: result.is_ok(), error: result.err().unwrap_or_default() };
     let _ = write_msg(&mut *out.lock().unwrap(), &msg, &mut Vec::new());
@@ -277,6 +325,7 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     let reader_deck = deck.clone();
     let mut reader = stream.try_clone()?;
     let reader_thread = thread::spawn(move || {
+        audio::init_thread();
         let mut buf = Vec::with_capacity(64);
         let mut logged_battery = None;
         loop {
@@ -292,6 +341,24 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                 }
                 Ok(ClientMsg::Invoke { id }) => {
                     invoke(&reader_deck, id, &reader_out);
+                    continue;
+                }
+                Ok(ClientMsg::GetAudio) => {
+                    send_audio(&reader_out);
+                    continue;
+                }
+                Ok(ClientMsg::SetVolume { pid, volume }) => {
+                    if let Err(e) = audio::set_volume(pid, volume) {
+                        log!("audio: set volume of {pid} failed: {e}");
+                    }
+                    send_audio(&reader_out);
+                    continue;
+                }
+                Ok(ClientMsg::SetMute { pid, muted }) => {
+                    if let Err(e) = audio::set_mute(pid, muted) {
+                        log!("audio: mute of {pid} failed: {e}");
+                    }
+                    send_audio(&reader_out);
                     continue;
                 }
                 // A whole frame we cannot decode (e.g. a newer phone app): skip it, stay connected.
@@ -317,6 +384,8 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     write_msg(&mut *out.lock().unwrap(), &hello, &mut buf)?;
     let buttons = ServerMsg::Actions(deck.iter().map(|a| a.desc.clone()).collect());
     write_msg(&mut *out.lock().unwrap(), &buttons, &mut buf)?;
+    // Now playing: event-driven, lives exactly as long as this connection.
+    let _media = media::watch(out.clone());
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];
