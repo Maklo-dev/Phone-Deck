@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.SharedPreferences
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.BatteryManager
@@ -22,9 +23,13 @@ import android.view.WindowInsetsController
 import android.view.WindowManager
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 /**
  * Full-screen, monochrome dashboard for an always-on OLED phone.
@@ -50,6 +55,16 @@ class MainActivity : Activity(), AgentClient.Listener {
     private lateinit var notifications: NotificationsView
     private lateinit var pages: List<View>
     private val tabs = ArrayList<TextView>()
+    private lateinit var topBar: TopBar
+    private lateinit var windowBar: LinearLayout
+    private val windowTabs = ArrayList<TextView>()
+    private var store: HistoryStore? = null
+    private var storeError: String? = null
+    private lateinit var prefs: SharedPreferences
+
+    /** For each persisted chart key: its index in [historyKeys], or -1 if the PC lacks it. */
+    private var persistIndex = IntArray(0)
+    private val persistValues = FloatArray(ChartView.CHART_KEYS.size)
     private val ui = Handler(Looper.getMainLooper())
 
     private val client = AgentClient(INTERVAL_MS, this)
@@ -88,7 +103,7 @@ class MainActivity : Activity(), AgentClient.Listener {
 
         connection = barText(Theme.TEXT_3)
         phoneBattery = barText(Theme.TEXT_3)
-        val topBar = LinearLayout(this).apply {
+        topBar = TopBar().apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             for ((i, name) in TAB_NAMES.withIndex()) {
@@ -96,7 +111,7 @@ class MainActivity : Activity(), AgentClient.Listener {
                     text = name
                     textSize = 14f
                     letterSpacing = 0.04f
-                    setPadding((14 * dp).toInt(), 0, (14 * dp).toInt(), 0)
+                    setPadding((11 * dp).toInt(), 0, (11 * dp).toInt(), 0)
                     gravity = Gravity.CENTER_VERTICAL
                     setOnClickListener { showPage(i) }
                 }
@@ -104,14 +119,47 @@ class MainActivity : Activity(), AgentClient.Listener {
                 addView(tab, LinearLayout.LayoutParams(-2, -1))
             }
             addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
-            addView(connection, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (18 * dp).toInt() })
+            // Chart window selector, shown on the charts page only.
+            windowBar = LinearLayout(this@MainActivity).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                for ((i, label) in ChartView.WINDOW_LABELS.withIndex()) {
+                    val w = TextView(this@MainActivity).apply {
+                        text = label
+                        textSize = 13f
+                        gravity = Gravity.CENTER
+                        setPadding((6 * dp).toInt(), 0, (6 * dp).toInt(), 0)
+                        setOnClickListener { v -> if (topBar.compact) showWindowMenu(v) else charts.windowIndex = i }
+                    }
+                    windowTabs.add(w)
+                    addView(w, LinearLayout.LayoutParams(-2, -1))
+                }
+            }
+            addView(windowBar, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = (14 * dp).toInt() })
+            addView(connection, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (14 * dp).toInt() })
             addView(phoneBattery)
         }
 
+        // Long-term history on the phone: memory-mapped, opened once per process. Without
+        // it (storage full or broken) the app still works, with the last 20 minutes only.
+        store = HistoryStore.instance ?: try {
+            HistoryStore(filesDir, ChartView.CHART_KEYS).also { HistoryStore.instance = it }
+        } catch (e: Exception) {
+            storeError = e.message ?: e.javaClass.simpleName
+            null
+        }
+        prefs = getSharedPreferences("ui", MODE_PRIVATE)
         charts = ChartView(this).apply {
             latest = ::latest
+            store = this@MainActivity.store
+            windowIndex = prefs.getInt(PREF_WINDOW, 1)
+            onWindowChanged = { i ->
+                styleWindows(i)
+                prefs.edit().putInt(PREF_WINDOW, i).apply()
+            }
             setOnClickListener { cycleWindow() }
         }
+        styleWindows(charts.windowIndex)
         deck = DeckView(this).apply { onPress = { id -> client.send(Proto.invoke(id)) } }
         nowPlaying = NowPlayingView(this)
         val deckPage = LinearLayout(this).apply {
@@ -203,6 +251,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         ui.removeCallbacks(dimRunnable)
         unregisterReceiver(batteryReceiver)
         client.stop()
+        store?.flush() // the buckets in progress, before the app may be killed in the background
         super.onStop()
     }
 
@@ -274,10 +323,70 @@ class MainActivity : Activity(), AgentClient.Listener {
             t.setTextColor(if (i == index) Theme.WHITE else Theme.TEXT_3)
             t.typeface = if (i == index) Theme.medium else Theme.regular
         }
+        windowBar.visibility = if (charts.visibility == View.VISIBLE) View.VISIBLE else View.GONE
         if (list.visibility == View.VISIBLE) renderList()
         if (notifications.visibility == View.VISIBLE) notifications.refreshAges()
         ui.removeCallbacks(pollMixer)
         if (mixer.visibility == View.VISIBLE) pollMixer.run()
+    }
+
+    private fun styleWindows(selected: Int) {
+        val compact = topBar.compact
+        for ((i, w) in windowTabs.withIndex()) {
+            w.setTextColor(if (i == selected) Theme.WHITE else Theme.TEXT_3)
+            w.typeface = if (i == selected) Theme.medium else Theme.regular
+            w.visibility = if (compact && i != selected) View.GONE else View.VISIBLE
+        }
+    }
+
+    private fun showWindowMenu(anchor: View) {
+        PopupMenu(this, anchor).apply {
+            for ((i, label) in ChartView.WINDOW_LABELS.withIndex()) menu.add(0, i, i, label)
+            setOnMenuItemClickListener { item ->
+                charts.windowIndex = item.itemId
+                true
+            }
+            show()
+        }
+    }
+
+    /**
+     * The top bar stays on one line: when the tabs, the whole window selector and
+     * the status do not fit (a narrow phone, a long "disconnected" reason), the
+     * selector shows only the chosen window, which opens a menu with all of them.
+     * Decided from natural widths, the selector's included even while it is
+     * hidden, so it does not flip back and forth between pages or layout passes.
+     */
+    private inner class TopBar : LinearLayout(this@MainActivity) {
+        var compact = false
+            private set
+
+        override fun onMeasure(widthSpec: Int, heightSpec: Int) {
+            val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            var need = paddingLeft + paddingRight
+            for (i in 0 until childCount) {
+                val c = getChildAt(i)
+                val lp = c.layoutParams as LayoutParams
+                if ((c.visibility == GONE && c !== windowBar) || lp.weight > 0f) continue
+                need += lp.marginStart + lp.marginEnd
+                if (c === windowBar) {
+                    need += c.paddingLeft + c.paddingRight
+                    for (w in windowTabs) {
+                        w.measure(free, free)
+                        need += w.measuredWidth
+                    }
+                } else {
+                    c.measure(free, free)
+                    need += c.measuredWidth
+                }
+            }
+            val fits = need <= MeasureSpec.getSize(widthSpec)
+            if (compact == fits) {
+                compact = !fits
+                styleWindows(charts.windowIndex)
+            }
+            super.onMeasure(widthSpec, heightSpec)
+        }
     }
 
     /** The PC reads its mixer only while this page is open: ask every 2 s, stop when it is hidden. */
@@ -288,9 +397,11 @@ class MainActivity : Activity(), AgentClient.Listener {
         }
     }
 
+    /** Connected: just a dot (the PC's name is on the Lista tab). Otherwise the reason, which matters then. */
     private fun setConnection(text: String, ok: Boolean) {
         connected = ok
-        connection.text = if (ok) "●  $text" else "○  $text"
+        connection.text = if (ok) "●" else "○  $text"
+        connection.contentDescription = text
         connection.setTextColor(if (ok) Theme.TEXT_2 else Theme.TEXT_3)
     }
 
@@ -368,6 +479,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             if (i < metrics.size) metrics[i].key else PHONE_KEYS[i - metrics.size]
         }
         historyValues = FloatArray(historyKeys.size)
+        persistIndex = IntArray(ChartView.CHART_KEYS.size) { historyKeys.indexOf(ChartView.CHART_KEYS[it]) }
         frames = 0
         bytes = 0
         lastFrameAt = 0
@@ -382,6 +494,15 @@ class MainActivity : Activity(), AgentClient.Listener {
         for (i in metrics.indices) historyValues[i] = raw[i].toFloat() / metrics[i].scale
         for ((k, key) in PHONE_KEYS.withIndex()) historyValues[metrics.size + k] = latest(key) ?: Float.NaN
         History.push(now, historyKeys, historyValues)
+        // Long-term: only the charted metrics, averaged into 10 s and 5 min buckets on disk.
+        val st = store
+        if (st != null) {
+            for (i in persistIndex.indices) {
+                val at = persistIndex[i]
+                persistValues[i] = if (at >= 0) historyValues[at] else Float.NaN
+            }
+            st.record(System.currentTimeMillis(), persistValues)
+        }
 
         val gap = if (lastFrameAt == 0L) 0 else now - lastFrameAt
         lastFrameAt = now
@@ -402,7 +523,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         }
         val hot = b.tempC10 >= 400 // heat wears a battery out fastest
         val high = b.status == BatteryManager.BATTERY_STATUS_CHARGING && b.level >= 80
-        phoneBattery.text = "%d%%%s   %.0f°%s".format(b.level, arrow, b.tempC10 / 10.0, if (hot) " !" else "")
+        phoneBattery.text = "%d%%%s  %.0f°%s".format(b.level, arrow, b.tempC10 / 10.0, if (hot) " !" else "")
         // Monochrome: attention means brighter, not red.
         phoneBattery.setTextColor(if (hot || high) Theme.WHITE else Theme.TEXT_3)
     }
@@ -444,6 +565,21 @@ class MainActivity : Activity(), AgentClient.Listener {
                     b.level, b.tempC10 / 10.0, statusText(b), b.voltageMv / 1000.0, b.currentMa,
                 ))
             }
+            append('\n').append("historia na telefonie: ")
+            val st = store
+            if (st == null) {
+                append("niedostępna")
+                storeError?.let { append(" (").append(it).append(')') }
+            } else {
+                val time = SimpleDateFormat("dd.MM HH:mm", Locale.getDefault())
+                for ((name, tier) in listOf("10 s" to st.fine, "5 min" to st.coarse)) {
+                    val (rows, oldest) = tier.coverage()
+                    append(name).append(" × ").append(rows)
+                    if (rows > 0) append(" (od ").append(time.format(Date(oldest))).append(')')
+                    append(" | ")
+                }
+                append("%.1f MB".format((st.fine.fileBytes() + st.coarse.fileBytes()) / 1_048_576.0))
+            }
         }
         values.text = render()
     }
@@ -476,6 +612,7 @@ class MainActivity : Activity(), AgentClient.Listener {
     private companion object {
         const val INTERVAL_MS = 500
         const val PAGE_NOTIFICATIONS = 3
+        const val PREF_WINDOW = "chart_window"
         val TAB_NAMES = listOf("Wykresy", "Deck", "Głośność", "Powiadomienia", "Lista")
         val PHONE_KEYS = arrayOf("phone.battery", "phone.temp")
 

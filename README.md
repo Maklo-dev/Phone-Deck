@@ -15,6 +15,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Phone battery on the phone screen, in the tray and as a charging curve in the agent log
 - [x] Shared protocol tests (golden vectors for Rust and Kotlin) and CI
 - [x] Phone-side history (last 20 min) and chart tiles drawn on a Canvas
+- [x] Chart history saved on the phone: 24 h of 10 s and 30 days of 5 min buckets, chart windows
+  from 1 minute to 30 days
 - [ ] Android app UI: configurable tiles and layouts
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
@@ -29,7 +31,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | `crates/proto` | Wire protocol shared by agent and phone |
 | `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
-| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history (`History.kt`), chart tiles (`ChartView.kt`), text list |
+| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`ChartView.kt`), text list |
 
 ## Protocol
 
@@ -211,9 +213,11 @@ The phone sits on the PC all day with the screen on, so the UI is built around O
 - Pixel shift: all content moves by up to 4 dp once a minute, around a 3×3 pattern.
 - Dimming: after 2 minutes without touch the app sets the screen to 2% brightness; the first touch
   only wakes it (it never presses a button) and a new notification wakes it too.
-- Layout fits the screen: one 40 dp top bar (tabs left, PC and phone battery right), chart text
-  scales with the tile, deck buttons add columns until they all fit. Technical stats live on the
-  *Lista* tab.
+- Layout fits the screen: one 40 dp top bar (tabs left; connection and phone battery right; on the
+  charts page the time windows next to them). If the bar does not fit, on a narrow phone or with a
+  long reason for a lost connection, the windows fold into the chosen one, which opens a menu.
+  Connected shows just a dot; the PC's name is on the *Lista* tab. Chart text scales with the
+  tile, deck buttons add columns until they all fit. Technical stats live on the *Lista* tab.
 
 ### Now playing and volume mixer
 
@@ -276,14 +280,38 @@ crashes with a backtrace to `agent.log`. For function names, build with
 
 All history and drawing live on the phone; the agent only streams current values.
 
-- `History` keeps the last 2400 samples (20 min at 500 ms) of every metric, keyed by metric name,
-  so it survives reconnects and catalog changes. Missing samples are NaN and gaps over 3 s break
-  the line (disconnect, app in the background).
+- **Last 20 minutes, in memory**: `History` keeps the last 2400 samples (500 ms) of every metric,
+  keyed by metric name, so it survives reconnects and catalog changes. Missing samples are NaN.
+- **Saved on the phone**: `HistoryStore` writes the 10 charted metrics into two ring files in the
+  app's private storage. They survive app restarts and updates:
+
+  | File | Bucket | Keeps | Size |
+  |---|---|---|---|
+  | `history-10s.bin` | 10 s | 24 hours | 0.75 MB |
+  | `history-5min.bin` | 5 min | 30 days | 0.75 MB |
+
+  Every row holds the average and the peak of each metric over its bucket, so a 30-day chart
+  still shows a short spike. The files are memory-mapped and never grow: a row is written when its
+  bucket ends and when the app goes to the background, the kernel saves it even if the app is
+  killed, and a row is one small contiguous write, so recording all day wears the flash very
+  little. Each row stores its own time, so earlier laps of the ring, gaps and clock jumps are
+  skipped. If the set of charted metrics changes, the files start over rather than being misread.
+  They are filled with zeros up front (not sparse), so a full phone cannot crash recording later.
+  The *Lista* tab shows how many rows each file holds, since when, and their size.
+- **Windows**: 1m, 5m, 15m from memory (right after a restart the older part comes from the 10 s
+  file), 1h, 6h, 24h from the 10 s file, 7d and 30d from the 5 min file. Pick one in the top bar
+  or tap the charts to step through them; the choice is remembered. The charts show the saved
+  history even while the PC is disconnected.
+- **Drawing**: every series is first reduced to one value per pixel column: the average is the
+  white line and, once a column spans 3 s or more, the peak is a dim line above it. A 30-day chart
+  costs as much to draw as a 1-minute one, and long windows are recomputed only when a new row
+  arrives. A gap longer than three samples (and at least 3 s) breaks the line: the PC was off or
+  the app was in the background. A lone point is drawn as a dot.
 - `ChartView` draws 8 tiles by hand on a Canvas (4×2 in landscape, 2×4 in portrait): CPU with
-  per-core bars, RAM, GPU load, GPU temperature, GPU power, network, disk, phone battery. Paints
-  and the Path are reused, so drawing allocates nothing per point.
-- Tap the charts to switch the window (1 / 5 / 15 min); tap the header to switch to the text list.
-- Cost on the POCO X6 5G: ~3.9% of one core at 2 frames/s (the text list was ~2.8%).
+  per-core bars, RAM, GPU load, GPU temperature, GPU power, network, disk, phone battery. Paints,
+  the Path and the per-column arrays are reused, so drawing allocates nothing per point.
+- Cost on the POCO X6 5G at 2 frames/s: ~4% of one core with the 1m window, ~5% with 5m, ~7%
+  with 15m (the *Lista* tab alone is ~5%).
 
 ### How the agent keeps `adb reverse` alive
 

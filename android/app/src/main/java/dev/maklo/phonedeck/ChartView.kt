@@ -7,26 +7,43 @@ import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
 import android.view.View
+import kotlin.math.ceil
 
 /**
  * Grid of metric tiles, monochrome: a dim outline, an uppercase label, the
- * live value in white and a thin white line chart of the last 1/5/15 minutes
- * (a second series in grey). Text scales with the tile so the grid fits any
- * screen. Paints and the Path are reused: no allocations per point.
- * Tap cycles the time window.
+ * live value in white and a line chart of the chosen window, from 1 minute to
+ * 30 days. Text scales with the tile so the grid fits any screen.
+ *
+ * Charts are reduced to one value per pixel column before drawing: the average
+ * (white line) and, when a column covers many samples, the peak (dim line above
+ * it), so a 30-day chart still shows short spikes and costs the same to draw
+ * as a 1-minute one. Windows up to 15 minutes use the 500 ms samples in memory
+ * ([History]), topped up from the 10 s tier after an app restart; longer ones
+ * read the persistent tiers ([HistoryStore]) and are only recomputed when a
+ * new row arrives. Paints, the Path and the per-column arrays are reused.
  */
 class ChartView(context: Context) : View(context) {
 
     /** Latest real value of a metric (raw / scale), or null if the PC does not report it. */
     var latest: (String) -> Float? = { null }
 
-    private val windows = longArrayOf(60_000, 5 * 60_000, 15 * 60_000)
-    private val windowLabels = arrayOf("1 MIN", "5 MIN", "15 MIN")
-    private var windowIdx = 1
+    /** Persistent history for long windows; null until the app has opened it. */
+    var store: HistoryStore? = null
+
+    /** Called when the window changes, e.g. by a tap, so a selector can follow. */
+    var onWindowChanged: (Int) -> Unit = {}
+
+    var windowIndex = 1
+        set(value) {
+            val v = value.coerceIn(0, WINDOWS.size - 1)
+            if (v == field) return
+            field = v
+            invalidate()
+            onWindowChanged(v)
+        }
 
     fun cycleWindow() {
-        windowIdx = (windowIdx + 1) % windows.size
-        invalidate()
+        windowIndex = (windowIndex + 1) % WINDOWS.size
     }
 
     private class Line(val key: String, val primary: Boolean = true)
@@ -45,6 +62,55 @@ class ChartView(context: Context) : View(context) {
         /** Label for the top of an autoscaled chart; defaults to [value]. */
         val scale: ((Float) -> String)? = null,
     )
+
+    /** One series reduced to one average and one peak per pixel column. */
+    private class Agg {
+        var n = 0
+        var sum = FloatArray(0)
+        var peak = FloatArray(0)
+        var cnt = IntArray(0)
+
+        /** Columns before this one come from the 10 s tier (older than the samples in memory). */
+        var split = 0
+        private var tier: Tier? = null
+        private var version = -1L
+        private var window = 0L
+        private var key = ""
+
+        fun reset(cols: Int, key: String) {
+            if (sum.size < cols) {
+                sum = FloatArray(cols)
+                peak = FloatArray(cols)
+                cnt = IntArray(cols)
+            }
+            n = cols
+            sum.fill(0f, 0, cols)
+            cnt.fill(0, 0, cols)
+            peak.fill(Float.NEGATIVE_INFINITY, 0, cols)
+            this.key = key
+            split = 0
+            tier = null
+        }
+
+        /** Still valid for this tier state, window and width: no need to read the file again. */
+        fun isFor(t: Tier, key: String, window: Long, cols: Int) =
+            tier === t && version == t.version && this.window == window && n == cols && this.key == key
+
+        fun remember(t: Tier, window: Long) {
+            tier = t
+            version = t.version
+            this.window = window
+        }
+
+        fun add(x: Int, v: Float, pk: Float) {
+            if (x < 0 || x >= n || v.isNaN()) return
+            sum[x] += v
+            cnt[x]++
+            if (pk > peak[x]) peak[x] = pk
+        }
+
+        fun avg(x: Int) = sum[x] / cnt[x]
+    }
 
     private val dp = resources.displayMetrics.density
     private val coreKeys = Array(128) { "cpu.core$it.load" }
@@ -75,6 +141,8 @@ class ChartView(context: Context) : View(context) {
             latest("phone.temp")?.let { "%.1f °C".format(it) }
         }),
     )
+    private val aggs = Array(tiles.size * 2) { Agg() }
+    private val steps = LongArray(2)
 
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -90,6 +158,14 @@ class ChartView(context: Context) : View(context) {
         style = Paint.Style.STROKE
         strokeJoin = Paint.Join.ROUND
         strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.6f * dp
+    }
+    private val peakPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+        strokeWidth = 1.2f * dp
+        color = PEAK
     }
     private val barPaint = Paint()
     private val path = Path()
@@ -113,24 +189,21 @@ class ChartView(context: Context) : View(context) {
         valuePaint.textSize = 30 * dp * s
         detailPaint.textSize = 12 * dp * s
         labelPaint.textSize = 10 * dp * s
-        linePaint.strokeWidth = 1.6f * dp
-        val now = SystemClock.elapsedRealtime()
+        val wallNow = System.currentTimeMillis()
+        val elapsedNow = SystemClock.elapsedRealtime()
         for ((i, t) in tiles.withIndex()) {
-            drawTile(canvas, t, i == 0, (i % cols) * (tw + gap), (i / cols) * (th + gap), tw, th, now)
+            drawTile(canvas, t, i, (i % cols) * (tw + gap), (i / cols) * (th + gap), tw, th, wallNow, elapsedNow)
         }
     }
 
-    private fun drawTile(c: Canvas, t: Tile, first: Boolean, left: Float, top: Float, w: Float, h: Float, now: Long) {
+    private fun drawTile(
+        c: Canvas, t: Tile, index: Int, left: Float, top: Float, w: Float, h: Float, wallNow: Long, elapsedNow: Long,
+    ) {
         rect.set(left + dp / 2, top + dp / 2, left + w - dp / 2, top + h - dp / 2)
         c.drawRoundRect(rect, 10 * dp, 10 * dp, outline)
         val pad = 12 * dp
         var y = top + pad + titlePaint.textSize
         c.drawText(t.title, left + pad, y, titlePaint)
-        if (first) {
-            // The time window is the same for all tiles: label it once.
-            val label = windowLabels[windowIdx]
-            c.drawText(label, left + w - pad - labelPaint.measureText(label), y, labelPaint)
-        }
         y += valuePaint.textSize * 1.05f
         c.drawText(latest(t.lines[0].key)?.let(t.value) ?: "–", left + pad - 1.5f * dp, y, valuePaint)
         y += detailPaint.textSize + 4 * dp
@@ -144,67 +217,142 @@ class ChartView(context: Context) : View(context) {
             chartBottom -= barsH + 8 * dp
         }
         if (chartBottom - chartTop < 12 * dp) return
+        val chartLeft = left + pad
+        val chartRight = left + w - pad
 
-        val window = windows[windowIdx]
-        val from = now - window
-        val max = t.fixedMax ?: (visibleMax(t, from) * 1.15f).coerceAtLeast(t.minMax)
-        c.drawLine(left + pad, chartBottom, left + w - pad, chartBottom, gridPaint)
-        c.drawLine(left + pad, (chartTop + chartBottom) / 2, left + w - pad, (chartTop + chartBottom) / 2, gridPaint)
+        val window = WINDOWS[windowIndex]
+        val cols = ((chartRight - chartLeft) / dp).toInt().coerceIn(16, 1024)
+        val msPerCol = window.toFloat() / cols
+        var visible = 0f
+        // A peak line only when a column spans several samples: below that it just doubles the average.
+        val peaks = msPerCol >= PEAK_MIN_MS
+        for ((j, line) in t.lines.withIndex()) {
+            val a = aggs[index * 2 + j]
+            steps[j] = aggregate(a, line.key, cols, wallNow, elapsedNow, window)
+            for (x in 0 until a.n) {
+                if (a.cnt[x] == 0) continue
+                val v = if (peaks && line.primary) a.peak[x] else a.avg(x)
+                if (v > visible) visible = v
+            }
+        }
+        val max = t.fixedMax ?: (visible * 1.15f).coerceAtLeast(t.minMax)
+
+        c.drawLine(chartLeft, chartBottom, chartRight, chartBottom, gridPaint)
+        c.drawLine(chartLeft, (chartTop + chartBottom) / 2, chartRight, (chartTop + chartBottom) / 2, gridPaint)
         if (t.fixedMax == null) {
             val scaleTop = (t.scale ?: t.value)(max)
-            c.drawText(scaleTop, left + w - pad - labelPaint.measureText(scaleTop), chartTop + labelPaint.textSize, labelPaint)
+            c.drawText(scaleTop, chartRight - labelPaint.measureText(scaleTop), chartTop + labelPaint.textSize, labelPaint)
         }
         // Grey series first, so the white one stays on top.
-        for (line in t.lines.sortedBy { it.primary }) {
-            drawLine(c, line, left + pad, chartTop, left + w - pad, chartBottom, from, window, t.min, max)
-        }
-    }
-
-    private fun visibleMax(t: Tile, from: Long): Float {
-        var m = 0f
-        val n = History.count
-        val start = History.start()
-        for (line in t.lines) {
-            val s = History.series(line.key) ?: continue
-            for (j in 0 until n) {
-                val i = (start + j) % History.CAPACITY
-                if (History.times[i] < from) continue
-                val v = s[i]
-                if (!v.isNaN() && v > m) m = v
+        val gapTier = gapColumns(store?.fine?.bucketMs ?: RAW_STEP_MS, msPerCol)
+        for (pass in 0..1) {
+            for ((j, line) in t.lines.withIndex()) {
+                if (line.primary != (pass == 1)) continue
+                val a = aggs[index * 2 + j]
+                drawAgg(c, a, chartLeft, chartTop, chartRight, chartBottom, t.min, max,
+                    gapTier, gapColumns(steps[j], msPerCol), peaks && line.primary,
+                    if (line.primary) Theme.WHITE else Theme.SERIES_2)
             }
         }
-        return m
     }
 
-    private fun drawLine(
-        c: Canvas, line: Line, left: Float, top: Float, right: Float, bottom: Float,
-        from: Long, window: Long, min: Float, max: Float,
+    /** Empty columns a line may bridge: a few missed samples are not a gap, a PC that was off is. */
+    private fun gapColumns(stepMs: Long, msPerCol: Float) =
+        ceil(maxOf(GAP_MS, 3 * stepMs).toFloat() / msPerCol).toInt().coerceAtLeast(1)
+
+    /**
+     * Reduces one series to [cols] columns for the window ending now. Returns
+     * the source's sample step in ms (for gap detection).
+     */
+    private fun aggregate(a: Agg, key: String, cols: Int, wallNow: Long, elapsedNow: Long, window: Long): Long {
+        val from = wallNow - window
+        val st = store
+        if (window <= RAW_MAX_MS || st == null) {
+            a.reset(cols, key)
+            // In-memory samples carry elapsedRealtime; shift them to wall-clock time.
+            val offset = wallNow - elapsedNow
+            var rawOldest = wallNow
+            History.series(key)?.let { s ->
+                val n = History.count
+                val start = History.start()
+                var first = true
+                for (j in 0 until n) {
+                    val i = (start + j) % History.CAPACITY
+                    val t = History.times[i] + offset
+                    if (t < from) continue
+                    val v = s[i]
+                    if (v.isNaN()) continue
+                    if (first) {
+                        rawOldest = t
+                        first = false
+                    }
+                    a.add(column(t, from, window, cols), v, v)
+                }
+            }
+            // Older part of the window (e.g. right after an app restart) from the 10 s tier.
+            if (st != null && rawOldest > from) {
+                val tier = st.fine
+                tier.forEach(tier.column(key), from, rawOldest) { start, avg, pk ->
+                    a.add(column(start + tier.bucketMs / 2, from, window, cols), avg, pk)
+                }
+                a.split = column(rawOldest, from, window, cols).coerceIn(0, cols)
+            }
+            return RAW_STEP_MS
+        }
+        val tier = if (window <= st.fine.spanMs) st.fine else st.coarse
+        if (a.isFor(tier, key, window, cols)) return tier.bucketMs
+        a.reset(cols, key)
+        tier.forEach(tier.column(key), from, wallNow) { start, avg, pk ->
+            a.add(column(start + tier.bucketMs / 2, from, window, cols), avg, pk)
+        }
+        a.remember(tier, window)
+        return tier.bucketMs
+    }
+
+    private fun column(t: Long, from: Long, window: Long, cols: Int) = ((t - from) * cols / window).toInt()
+
+    private fun drawAgg(
+        c: Canvas, a: Agg, left: Float, top: Float, right: Float, bottom: Float,
+        min: Float, max: Float, gapTier: Int, gapCols: Int, peaks: Boolean, color: Int,
     ) {
-        val s = History.series(line.key) ?: return
+        val span = (max - min).coerceAtLeast(1e-6f)
+        val colW = (right - left) / a.n
+        if (peaks) trace(c, a, left, colW, gapTier, gapCols, peakPaint) { x -> y(a.peak[x], min, span, top, bottom) }
+        linePaint.color = color
+        trace(c, a, left, colW, gapTier, gapCols, linePaint) { x -> y(a.avg(x), min, span, top, bottom) }
+    }
+
+    private fun y(v: Float, min: Float, span: Float, top: Float, bottom: Float) =
+        bottom - ((v - min) / span).coerceIn(0f, 1f) * (bottom - top)
+
+    /**
+     * One polyline through the filled columns. A run of empty columns longer than
+     * the limit breaks it: [gapTier] before [Agg.split], [gapCols] after. A point
+     * without neighbours is drawn as a dot, e.g. the first hour on the 30-day chart.
+     */
+    private inline fun trace(
+        c: Canvas, a: Agg, left: Float, colW: Float, gapTier: Int, gapCols: Int, paint: Paint, yOf: (Int) -> Float,
+    ) {
         path.reset()
         var pen = false
-        var prevT = 0L
-        val n = History.count
-        val start = History.start()
-        val span = (max - min).coerceAtLeast(1e-6f)
-        for (j in 0 until n) {
-            val i = (start + j) % History.CAPACITY
-            val t = History.times[i]
-            if (t < from) continue
-            val v = s[i]
-            if (v.isNaN()) {
-                pen = false
+        var empty = 0
+        for (x in 0 until a.n) {
+            if (a.cnt[x] == 0) {
+                if (++empty > (if (x < a.split) gapTier else gapCols)) pen = false
                 continue
             }
-            if (pen && t - prevT > GAP_MS) pen = false // disconnected or app was in the background
-            val x = left + (t - from).toFloat() / window * (right - left)
-            val y = bottom - ((v - min) / span).coerceIn(0f, 1f) * (bottom - top)
-            if (pen) path.lineTo(x, y) else path.moveTo(x, y)
+            empty = 0
+            val px = left + (x + 0.5f) * colW
+            val py = yOf(x)
+            if (pen) {
+                path.lineTo(px, py)
+            } else {
+                path.moveTo(px, py)
+                path.lineTo(px + DOT, py) // round caps turn this into a dot
+            }
             pen = true
-            prevT = t
         }
-        linePaint.color = if (line.primary) Theme.WHITE else Theme.SERIES_2
-        c.drawPath(path, linePaint)
+        c.drawPath(path, paint)
     }
 
     /** One thin bar per core: grey, white when the core is busy. */
@@ -225,8 +373,23 @@ class ChartView(context: Context) : View(context) {
         }
     }
 
-    private companion object {
-        const val GAP_MS = 3_000L
+    companion object {
+        /** Chart windows, from the in-memory samples up to the 30-day tier. */
+        val WINDOWS = longArrayOf(60_000, 300_000, 900_000, 3_600_000, 21_600_000, 86_400_000, 604_800_000, 2_592_000_000)
+        val WINDOW_LABELS = arrayOf("1m", "5m", "15m", "1h", "6h", "24h", "7d", "30d")
+
+        /** The metrics that have a chart line: the only ones worth keeping long-term. */
+        val CHART_KEYS = listOf(
+            "cpu.load", "mem.load", "gpu.load", "gpu.temp", "gpu.power",
+            "net.rx", "net.tx", "disk.read", "disk.write", "phone.battery",
+        )
+
+        private const val RAW_MAX_MS = 900_000L
+        private const val RAW_STEP_MS = 500L
+        private const val GAP_MS = 3_000L
+        private const val DOT = 0.05f
+        private const val PEAK_MIN_MS = 3_000f
+        private const val PEAK = 0xFF4A4A4A.toInt()
 
         fun pct(v: Float) = "%.0f%%".format(v)
 
