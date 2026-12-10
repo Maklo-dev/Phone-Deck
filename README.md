@@ -188,6 +188,25 @@ Hotkeys go through `SendInput`; Windows blocks them for windows running as admin
 and the phone shows the error. Launches use `ShellExecute` on their own thread. Every press and
 its result is in the agent log.
 
+### Look: monochrome for an always-on OLED
+
+The phone sits on the PC all day with the screen on, so the UI is built around OLED:
+
+- Pure black everywhere (window, bars, pages): a black OLED pixel is off, so it neither glows,
+  draws power nor wears.
+- Monochrome: hierarchy by brightness, not colour. Live values and chart lines are white, labels
+  grey, outlines barely visible; static elements stay dim because static bright pixels burn in.
+  The whole UI is drawn through a greyscale filter, so colour emoji in deck labels from the PC turn
+  grey too.
+- Full screen: status and navigation bars are hidden (swipe from an edge to show them); content
+  keeps clear of the camera cutout, centred.
+- Pixel shift: all content moves by up to 4 dp once a minute, around a 3×3 pattern.
+- Dimming: after 2 minutes without touch the app sets the screen to 2% brightness; the first touch
+  only wakes it (it never presses a button) and a new notification wakes it too.
+- Layout fits the screen: one 40 dp top bar (tabs left, PC and phone battery right), chart text
+  scales with the tile, deck buttons add columns until they all fit. Technical stats live on the
+  *Lista* tab.
+
 ### Now playing and volume mixer
 
 - **Now playing** comes from the Windows media session manager (the same data as the media flyout

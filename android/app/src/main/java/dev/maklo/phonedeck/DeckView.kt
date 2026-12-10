@@ -3,6 +3,7 @@ package dev.maklo.phonedeck
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.RectF
 import android.os.SystemClock
@@ -11,9 +12,10 @@ import android.view.MotionEvent
 import android.view.View
 
 /**
- * Grid of deck buttons received from the agent. Drawn on a Canvas like the
- * charts; a tap sends `Invoke(id)`, and the agent's `ActionDone` flashes the
- * button green or red.
+ * Grid of deck buttons received from the agent, monochrome: dim outlines on
+ * black, white labels. Pressing inverts the button (white with black text).
+ * The agent's answer flashes the outline: solid white = done, dashed = failed.
+ * A tap sends `Invoke(id)`. Columns are added until every button fits.
  */
 class DeckView(context: Context) : View(context) {
 
@@ -22,23 +24,26 @@ class DeckView(context: Context) : View(context) {
     private var buttons: List<ActionDesc> = emptyList()
     private var cells: Array<RectF> = emptyArray()
     private var pressed = -1
-    private val flashColor = HashMap<Int, Int>()
+    private val flashOk = HashMap<Int, Boolean>()
     private val flashUntil = HashMap<Int, Long>()
 
     private val dp = resources.displayMetrics.density
-    private val bg = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val border = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+    private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = 3 * dp
+        strokeWidth = dp
+        color = 0xFF333333.toInt()
     }
-    private val label = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0xFFFFFFFF.toInt()
-        textAlign = Paint.Align.CENTER
+    private val flash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2 * dp
+        color = Theme.WHITE
     }
-    private val caption = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = 0x99FFFFFF.toInt()
+    private val dashed = DashPathEffect(floatArrayOf(6 * dp, 5 * dp), 0f)
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Theme.WHITE }
+    private val label = Theme.textPaint(context, 18f, Theme.WHITE, Theme.regular).apply { textAlign = Paint.Align.CENTER }
+    private val caption = Theme.textPaint(context, 10f, Theme.TEXT_3, Theme.medium).apply {
         textAlign = Paint.Align.CENTER
-        textSize = 11 * dp
+        letterSpacing = 0.12f
     }
 
     fun setButtons(list: List<ActionDesc>) {
@@ -48,7 +53,7 @@ class DeckView(context: Context) : View(context) {
     }
 
     fun showResult(id: Int, ok: Boolean) {
-        flashColor[id] = if (ok) 0xFF66BB6A.toInt() else 0xFFEF5350.toInt()
+        flashOk[id] = ok
         flashUntil[id] = SystemClock.uptimeMillis() + FLASH_MS
         invalidate()
         postInvalidateDelayed(FLASH_MS + 20)
@@ -62,7 +67,7 @@ class DeckView(context: Context) : View(context) {
             cells = emptyArray()
             return
         }
-        val gap = 8 * dp
+        val gap = 10 * dp
         val minH = 56 * dp
         // Start from a comfortable grid; add columns until every button fits on screen.
         var cols = if (width > height) 5 else 3
@@ -70,55 +75,58 @@ class DeckView(context: Context) : View(context) {
         val rows = (n + cols - 1) / cols
         val cw = (width - gap * (cols - 1)) / cols
         // Fill the height, but keep buttons button-sized when there are only a few.
-        val ch = ((height - gap * (rows - 1)) / rows).coerceAtMost(cw * 0.75f)
+        val ch = ((height - gap * (rows - 1)) / rows).coerceAtMost(cw * 0.7f)
         cells = Array(n) { i ->
             val l = (i % cols) * (cw + gap)
             val t = (i / cols) * (ch + gap)
-            RectF(l, t, l + cw, t + ch)
+            RectF(l + dp / 2, t + dp / 2, l + cw - dp / 2, t + ch - dp / 2)
         }
     }
 
     override fun onDraw(c: Canvas) {
         if (buttons.isEmpty()) {
-            caption.textSize = 14 * dp
+            caption.textSize = 13 * dp
             c.drawText("brak przycisków: połącz telefon z agentem", width / 2f, height / 2f, caption)
-            caption.textSize = 11 * dp
             return
         }
         val now = SystemClock.uptimeMillis()
         val radius = 12 * dp
         for ((i, b) in buttons.withIndex()) {
             val r = cells.getOrNull(i) ?: continue
-            bg.color = if (i == pressed) lighter(kindColor(b.kind)) else kindColor(b.kind)
-            c.drawRoundRect(r, radius, radius, bg)
+            val down = i == pressed
+            if (down) c.drawRoundRect(r, radius, radius, fill) else c.drawRoundRect(r, radius, radius, outline)
             if ((flashUntil[b.id] ?: 0) > now) {
-                border.color = flashColor[b.id] ?: 0
-                c.drawRoundRect(r, radius, radius, border)
+                flash.pathEffect = if (flashOk[b.id] == true) null else dashed
+                c.drawRoundRect(r, radius, radius, flash)
             }
+            label.color = if (down) Theme.BLACK else Theme.WHITE
+            caption.color = if (down) Theme.BLACK else Theme.TEXT_3
+            caption.textSize = (10 * dp).coerceAtMost(r.height() * 0.12f)
             drawLabel(c, b.label, r)
-            c.drawText(kindName(b.kind), r.centerX(), r.bottom - 8 * dp, caption)
+            c.drawText(kindName(b.kind), r.centerX(), r.bottom - r.height() * 0.12f, caption)
         }
     }
 
-    /** One line if it fits, else split at the space nearest the middle, else shrink. */
+    /** One line if it fits, else split at the space nearest the middle; shrink to fit either way. */
     private fun drawLabel(c: Canvas, text: String, r: RectF) {
-        val maxW = r.width() - 16 * dp
-        label.textSize = 18 * dp
+        val maxW = r.width() - 20 * dp
+        label.textSize = (18 * dp).coerceAtMost(r.height() * 0.22f)
+        val cy = r.centerY() - r.height() * 0.04f
         if (label.measureText(text) <= maxW) {
-            c.drawText(text, r.centerX(), r.centerY() + label.textSize / 3, label)
+            c.drawText(text, r.centerX(), cy + label.textSize / 3, label)
             return
         }
         val mid = text.length / 2
-        val split = (0 until text.length).filter { text[it] == ' ' }.minByOrNull { kotlin.math.abs(it - mid) }
+        val split = (text.indices).filter { text[it] == ' ' }.minByOrNull { kotlin.math.abs(it - mid) }
         if (split != null) {
             val a = text.substring(0, split)
             val b = text.substring(split + 1)
             while (label.textSize > 10 * dp && maxOf(label.measureText(a), label.measureText(b)) > maxW) label.textSize -= dp
-            c.drawText(a, r.centerX(), r.centerY() - 2 * dp, label)
-            c.drawText(b, r.centerX(), r.centerY() + label.textSize, label)
+            c.drawText(a, r.centerX(), cy - label.textSize * 0.15f, label)
+            c.drawText(b, r.centerX(), cy + label.textSize * 0.95f, label)
         } else {
             while (label.textSize > 10 * dp && label.measureText(text) > maxW) label.textSize -= dp
-            c.drawText(text, r.centerX(), r.centerY() + label.textSize / 3, label)
+            c.drawText(text, r.centerX(), cy + label.textSize / 3, label)
         }
     }
 
@@ -151,23 +159,11 @@ class DeckView(context: Context) : View(context) {
     private companion object {
         const val FLASH_MS = 700L
 
-        fun kindColor(k: ActionKind) = when (k) {
-            ActionKind.Media -> 0xFF1E3A5F.toInt()
-            ActionKind.Volume -> 0xFF1B4D4A.toInt()
-            ActionKind.Hotkey -> 0xFF3F2A5C.toInt()
-            ActionKind.Launch -> 0xFF5C3A1E.toInt()
-        }
-
         fun kindName(k: ActionKind) = when (k) {
-            ActionKind.Media -> "multimedia"
-            ActionKind.Volume -> "głośność"
-            ActionKind.Hotkey -> "skrót"
-            ActionKind.Launch -> "uruchom"
-        }
-
-        fun lighter(c: Int): Int {
-            fun ch(shift: Int) = (((c shr shift) and 0xFF) + 0x30).coerceAtMost(0xFF) shl shift
-            return (0xFF shl 24) or ch(16) or ch(8) or ch(0)
+            ActionKind.Media -> "MULTIMEDIA"
+            ActionKind.Volume -> "GŁOŚNOŚĆ"
+            ActionKind.Hotkey -> "SKRÓT"
+            ActionKind.Launch -> "URUCHOM"
         }
     }
 }

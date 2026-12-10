@@ -1,7 +1,9 @@
 package dev.maklo.phonedeck
 
 import android.content.Context
-import android.graphics.Color
+import android.content.res.ColorStateList
+import android.graphics.drawable.GradientDrawable
+import android.text.TextUtils
 import android.view.Gravity
 import android.widget.LinearLayout
 import android.widget.ScrollView
@@ -9,9 +11,10 @@ import android.widget.SeekBar
 import android.widget.TextView
 
 /**
- * Volume mixer page: master volume plus one row per app, each with a slider
- * and a mute toggle. Rows are rebuilt only when the set of apps changes; a row
- * the user is dragging is not overwritten by updates from the PC.
+ * Volume mixer page, monochrome: master volume plus one row per app, each a
+ * white slider and a text mute toggle (inverted when muted). Rows are rebuilt
+ * only when the set of apps changes; a row the user is dragging is not
+ * overwritten by updates from the PC.
  */
 class MixerView(context: Context) : ScrollView(context) {
 
@@ -25,66 +28,75 @@ class MixerView(context: Context) : ScrollView(context) {
         var lastSentAt = 0L
     }
 
+    private val dp = resources.displayMetrics.density
     private val column = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL }
     private val rows = LinkedHashMap<Long, Row>()
     private var shownPids: List<Long> = emptyList()
 
     init {
+        isVerticalScrollBarEnabled = false
         addView(column)
-        column.addView(TextView(context).apply {
-            text = "łączenie…"
-            setTextColor(Color.GRAY)
-        })
+        column.addView(label("łączenie…"))
+    }
+
+    private fun label(text: String) = TextView(context).apply {
+        this.text = text
+        setTextColor(Theme.TEXT_3)
+        typeface = Theme.medium
+        textSize = 11f
+        letterSpacing = 0.12f
+        setPadding(0, (14 * dp).toInt(), 0, (2 * dp).toInt())
     }
 
     fun set(state: AudioState) {
         val pids = listOf(Proto.MASTER_VOLUME) + state.apps.map { it.pid }
-        if (pids != shownPids) rebuild(state, pids)
-        update(Proto.MASTER_VOLUME, "Głośność główna", state.master, state.masterMuted, active = false)
+        if (pids != shownPids) rebuild(pids)
+        update(Proto.MASTER_VOLUME, "Główna", state.master, state.masterMuted, active = false)
         for (a in state.apps) update(a.pid, a.name, a.volume, a.muted, a.active)
     }
 
-    private fun rebuild(state: AudioState, pids: List<Long>) {
+    private fun rebuild(pids: List<Long>) {
         column.removeAllViews()
         rows.clear()
         shownPids = pids
+        column.addView(label("GŁOŚNOŚĆ"))
         for (pid in pids) {
-            val row = makeRow(pid)
-            rows[pid] = row
-            if (pid == Proto.MASTER_VOLUME && state.apps.isNotEmpty()) {
-                column.addView(TextView(context).apply {
-                    text = "Aplikacje"
-                    setTextColor(Color.GRAY)
-                    setPadding(0, 24, 0, 4)
-                }, 1.coerceAtMost(column.childCount))
-            }
+            if (pid != Proto.MASTER_VOLUME && rows.size == 1) column.addView(label("APLIKACJE"))
+            rows[pid] = makeRow(pid)
         }
     }
 
     private fun makeRow(pid: Long): Row {
-        val dp = resources.displayMetrics.density
         val name = TextView(context).apply {
-            setTextColor(Color.WHITE)
             textSize = 15f
-            width = (160 * dp).toInt()
             maxLines = 1
+            ellipsize = TextUtils.TruncateAt.END
         }
         val value = TextView(context).apply {
-            setTextColor(Color.LTGRAY)
-            textSize = 14f
-            width = (48 * dp).toInt()
+            setTextColor(Theme.TEXT_2)
+            typeface = Theme.light
+            textSize = 15f
             gravity = Gravity.END
         }
         val mute = TextView(context).apply {
-            textSize = 22f
-            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            textSize = 11f
+            typeface = Theme.medium
+            letterSpacing = 0.1f
+            gravity = Gravity.CENTER
+            setPadding((12 * dp).toInt(), (8 * dp).toInt(), (12 * dp).toInt(), (8 * dp).toInt())
         }
-        val seek = SeekBar(context).apply { max = 100 }
+        val seek = SeekBar(context).apply {
+            max = 100
+            progressTintList = ColorStateList.valueOf(Theme.WHITE)
+            progressBackgroundTintList = ColorStateList.valueOf(Theme.TEXT_3)
+            thumbTintList = ColorStateList.valueOf(Theme.WHITE)
+            splitTrack = false
+        }
         val row = Row(name, seek, value, mute)
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(s: SeekBar, progress: Int, fromUser: Boolean) {
                 if (!fromUser) return
-                value.text = "$progress%"
+                value.text = "$progress"
                 // Follow the finger, but no more than ~12 messages a second.
                 val now = System.currentTimeMillis()
                 if (now - row.lastSentAt >= 80) {
@@ -106,25 +118,31 @@ class MixerView(context: Context) : ScrollView(context) {
         column.addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(0, (6 * dp).toInt(), 0, (6 * dp).toInt())
-            addView(name)
-            addView(seek, LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
-            addView(value)
-            addView(mute)
+            minimumHeight = (52 * dp).toInt()
+            addView(name, LinearLayout.LayoutParams((190 * dp).toInt(), -2))
+            addView(seek, LinearLayout.LayoutParams(0, -2, 1f))
+            addView(value, LinearLayout.LayoutParams((44 * dp).toInt(), -2))
+            addView(mute, LinearLayout.LayoutParams((104 * dp).toInt(), -2).apply { marginStart = (12 * dp).toInt() })
         })
         return row
     }
 
     private fun update(pid: Long, label: String, volume: Int, muted: Boolean, active: Boolean) {
         val row = rows[pid] ?: return
-        row.name.text = if (active) "♪ $label" else label
-        row.name.setTextColor(if (active) 0xFF66BB6A.toInt() else Color.WHITE)
+        row.name.text = if (active) "♪  $label" else label
+        row.name.setTextColor(if (active) Theme.WHITE else Theme.TEXT_2)
+        row.name.typeface = if (active) Theme.medium else Theme.regular
         row.muted = muted
-        row.mute.text = if (muted) "🔇" else "🔊"
-        row.seek.alpha = if (muted) 0.4f else 1f
+        row.mute.text = if (muted) "WYCISZONE" else "WYCISZ"
+        row.mute.setTextColor(if (muted) Theme.BLACK else Theme.TEXT_3)
+        row.mute.background = GradientDrawable().apply {
+            cornerRadius = 6 * dp
+            if (muted) setColor(Theme.WHITE) else setStroke(dp.toInt().coerceAtLeast(1), Theme.LINE)
+        }
+        row.seek.alpha = if (muted) 0.35f else 1f
         if (!row.dragging) {
             row.seek.progress = volume
-            row.value.text = "$volume%"
+            row.value.text = "$volume"
         }
     }
 }
