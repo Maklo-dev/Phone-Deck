@@ -10,6 +10,9 @@ package dev.maklo.phonedeck
  */
 object Proto {
     const val PORT = 47800
+
+    /** Must equal `PROTOCOL_VERSION` in crates/proto; an agent with another one is refused. */
+    const val VERSION = 2
     const val MAX_FRAME = 1 shl 20
 
     /** ClientMsg::Subscribe { interval_ms } */
@@ -68,12 +71,22 @@ object Proto {
                     durationMs = r.varint(),
                 ),
             )
+            7 -> ServerMsg.NotificationActionDone(id = r.varint(), ok = r.bool(), message = r.string())
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
                     reason = r.string(),
                     items = List(r.int()) {
-                        NotificationInfo(id = r.varint(), app = r.string(), title = r.string(), body = r.string(), ageS = r.varint())
+                        NotificationInfo(
+                            id = r.varint(),
+                            app = r.string(),
+                            title = r.string(),
+                            body = r.string(),
+                            ageS = r.varint(),
+                            actions = List(r.int()) {
+                                NotificationAction(kind = NotificationActionKind.entries[r.int()], label = r.string())
+                            },
+                        )
                     },
                 ),
             )
@@ -106,6 +119,13 @@ object Proto {
 
     /** ClientMsg::DismissNotification { id } */
     fun dismissNotification(id: Long): ByteArray = frame(byteArrayOf(7) + varint(id))
+
+    /** ClientMsg::NotificationAction { id, index } (index is a u8: one raw byte). */
+    fun notificationAction(id: Long, index: Int): ByteArray =
+        frame(byteArrayOf(8) + varint(id) + byteArrayOf(index.coerceIn(0, 255).toByte()))
+
+    /** ClientMsg::ClearNotifications */
+    fun clearNotifications(): ByteArray = frame(byteArrayOf(9))
 
     /** ClientMsg::SetMute { pid, muted } */
     fun setMute(pid: Long, muted: Boolean): ByteArray =
@@ -215,6 +235,9 @@ sealed interface ServerMsg {
 
     data class Notifications(val state: NotificationsState) : ServerMsg
 
+    /** Result of a notification action; `message` is ready to show. */
+    data class NotificationActionDone(val id: Long, val ok: Boolean, val message: String) : ServerMsg
+
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg
 }
@@ -240,7 +263,20 @@ data class AudioState(val master: Int, val masterMuted: Boolean, val apps: List<
 data class NotificationsState(val available: Boolean, val reason: String, val items: List<NotificationInfo>)
 
 /** `ageS`: seconds since it arrived, as of when the message was built. */
-data class NotificationInfo(val id: Long, val app: String, val title: String, val body: String, val ageS: Long)
+data class NotificationInfo(
+    val id: Long,
+    val app: String,
+    val title: String,
+    val body: String,
+    val ageS: Long,
+    /** Worked out by the agent; the phone answers with an index into this list. */
+    val actions: List<NotificationAction> = emptyList(),
+)
+
+data class NotificationAction(val kind: NotificationActionKind, val label: String)
+
+/** Order must match `NotificationActionKind` in crates/proto. */
+enum class NotificationActionKind { OpenApp, CopyCode, OpenLink, CopyText }
 
 /** `pid` 0 is Windows system sounds. */
 data class AudioApp(val pid: Long, val name: String, val volume: Int, val muted: Boolean, val active: Boolean)

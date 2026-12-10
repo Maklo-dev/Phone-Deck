@@ -7,7 +7,9 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-pub const PROTOCOL_VERSION: u16 = 1;
+/// Bumped on every change that is not purely additive (2: actions on notifications).
+/// The phone refuses an agent with a different version instead of misreading it.
+pub const PROTOCOL_VERSION: u16 = 2;
 pub const DEFAULT_PORT: u16 = 47800;
 const MAX_FRAME: usize = 1 << 20;
 
@@ -65,6 +67,9 @@ pub enum ServerMsg {
     /// Windows notifications in the action center, newest first. A full snapshot
     /// (the list is short), sent on connect and whenever it changes.
     Notifications(NotificationsState),
+    /// Result of a `NotificationAction`; `message` says what happened ("skopiowano…")
+    /// or why it failed.
+    NotificationActionDone { id: u32, ok: bool, message: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -83,6 +88,28 @@ pub struct NotificationInfo {
     pub body: String,
     /// Seconds since it arrived, as of this message (no clock sync needed).
     pub age_s: u32,
+    /// What the phone may do with it. Worked out by the agent from the notification
+    /// itself; the phone answers with an index into this list, never with a target.
+    pub actions: Vec<NotificationAction>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct NotificationAction {
+    pub kind: NotificationActionKind,
+    /// What the button shows next to its verb: the code, the link's host, the app.
+    pub label: String,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotificationActionKind {
+    /// Start or bring up the app that sent it.
+    OpenApp,
+    /// Copy a one-time code found in it to the PC clipboard.
+    CopyCode,
+    /// Open an http(s) link found in it on the PC.
+    OpenLink,
+    /// Copy its title and text to the PC clipboard.
+    CopyText,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -155,6 +182,10 @@ pub enum ClientMsg {
     SetMute { pid: u32, muted: bool },
     /// Remove notification `id` from the Windows action center.
     DismissNotification { id: u32 },
+    /// Run `actions[index]` of notification `id`.
+    NotificationAction { id: u32, index: u8 },
+    /// Remove every notification from the Windows action center.
+    ClearNotifications,
 }
 
 /// Values as Android reports them (`ACTION_BATTERY_CHANGED`, `BatteryManager`).

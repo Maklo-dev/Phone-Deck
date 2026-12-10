@@ -28,7 +28,8 @@ class ProtoVectorsTest {
     @Test
     fun hello() {
         val h = decode("server_hello") as ServerMsg.Hello
-        assertEquals(1, h.version)
+        // The vector is built with Rust's PROTOCOL_VERSION: this catches a forgotten bump on either side.
+        assertEquals(Proto.VERSION, h.version)
         assertEquals("PC-ŁÓDŹ", h.host)
         assertEquals(
             listOf(
@@ -116,8 +117,20 @@ class ProtoVectorsTest {
                     available = true,
                     reason = "",
                     items = listOf(
-                        NotificationInfo(4_000_000_001, "Discord", "Kuba", "gramy dziś? 🎮", 75),
-                        NotificationInfo(7, "Outlook", "Faktura", "", 0),
+                        NotificationInfo(
+                            4_000_000_001, "Discord", "Kuba", "gramy dziś? 🎮", 75,
+                            listOf(
+                                NotificationAction(NotificationActionKind.OpenApp, "Discord"),
+                                NotificationAction(NotificationActionKind.CopyText, ""),
+                            ),
+                        ),
+                        NotificationInfo(
+                            7, "Outlook", "Kod logowania", "Twój kod: 123456, https://example.com/x", 0,
+                            listOf(
+                                NotificationAction(NotificationActionKind.CopyCode, "123456"),
+                                NotificationAction(NotificationActionKind.OpenLink, "example.com"),
+                            ),
+                        ),
                     ),
                 ),
             ),
@@ -128,6 +141,16 @@ class ProtoVectorsTest {
             decode("server_notifications_unavailable"),
         )
         assertArrayEquals(vector("client_dismiss_notification"), Proto.dismissNotification(4_000_000_001))
+    }
+
+    @Test
+    fun notificationActions() {
+        assertEquals(
+            ServerMsg.NotificationActionDone(7, true, "skopiowano kod 123456"),
+            decode("server_notification_action_done"),
+        )
+        assertArrayEquals(vector("client_notification_action"), Proto.notificationAction(4_000_000_001, 1))
+        assertArrayEquals(vector("client_clear_notifications"), Proto.clearNotifications())
     }
 
     @Test

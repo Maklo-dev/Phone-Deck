@@ -22,7 +22,10 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         fun onMedia(info: MediaInfo?)
         fun onAudio(state: AudioState)
         fun onNotifications(state: NotificationsState)
+        fun onNotificationActionDone(done: ServerMsg.NotificationActionDone)
     }
+
+    private class VersionMismatch(val agent: Int) : Exception("agent protocol v$agent")
 
     @Volatile private var socket: Socket? = null
     @Volatile private var thread: Thread? = null
@@ -90,6 +93,8 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                         input.readFully(buf, 0, len)
                         when (val msg = Proto.decodeServer(buf, len)) {
                             is ServerMsg.Hello -> {
+                                // Later messages would be misread by a different protocol version.
+                                if (msg.version != Proto.VERSION) throw VersionMismatch(msg.version)
                                 listener.onStatus("połączono")
                                 listener.onHello(msg)
                             }
@@ -99,8 +104,17 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.Media -> listener.onMedia(msg.info)
                             is ServerMsg.Audio -> listener.onAudio(msg.state)
                             is ServerMsg.Notifications -> listener.onNotifications(msg.state)
+                            is ServerMsg.NotificationActionDone -> listener.onNotificationActionDone(msg)
                             is ServerMsg.Unknown -> {}
                         }
+                    }
+                }
+            } catch (e: VersionMismatch) {
+                if (running) {
+                    listener.onStatus("niezgodna wersja: agent v${e.agent}, apka v${Proto.VERSION}; zaktualizuj")
+                    try {
+                        Thread.sleep(10_000)
+                    } catch (_: InterruptedException) {
                     }
                 }
             } catch (e: Exception) {

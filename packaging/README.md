@@ -47,6 +47,16 @@ Quit the agent from the tray and start it again. The log shows `running as packa
 Windows asks for consent to read notifications, or use Settings → Privacy & security →
 Notifications.
 
+To check the whole path, let the installed agent post a sample notification under its own
+identity (with a code and a link, so all actions show up on the phone):
+
+```powershell
+& "$env:LOCALAPPDATA\PhoneDeck\app\deck-agentw.exe" --test-notification
+```
+
+Clicking that notification on the PC starts the agent again; the second copy sees the port taken
+and exits at once.
+
 Updating the agent later needs no re-signing: the package does not contain the exe. After a change
 to `AppxManifest.xml`, bump its `Version`: Windows reuses an already staged package of the same
 version and silently ignores the new manifest.

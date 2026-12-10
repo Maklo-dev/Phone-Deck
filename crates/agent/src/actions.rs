@@ -8,13 +8,15 @@ use deck_proto::{ActionDesc, ActionKind};
 use serde::Deserialize;
 use std::path::PathBuf;
 use windows::core::{w, HSTRING, PCWSTR};
-use windows::Win32::System::Com::{CoInitializeEx, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
+};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     VIRTUAL_KEY,
 };
-use windows::Win32::UI::Shell::ShellExecuteW;
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, ShellExecuteW, AO_NONE};
+use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
 
 #[derive(Clone)]
 pub enum Do {
@@ -162,7 +164,29 @@ fn send_keys(keys: &[u16]) -> Result<(), String> {
     }
 }
 
-fn launch(target: &str, args: &str) -> Result<(), String> {
+/// Brings up the app with this AppUserModelID, like clicking it in the Start menu.
+/// Packaged apps go through the activation manager, which also brings them to
+/// the front; desktop apps through their Start-menu entry. Call it on a thread
+/// of its own (it initialises COM as single-threaded).
+pub(crate) fn open_app(aumid: &str) -> Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);
+        // Let whatever starts take the foreground (only works while we may hand it on).
+        let _ = AllowSetForegroundWindow(ASFW_ANY);
+        let manager: windows::core::Result<IApplicationActivationManager> =
+            CoCreateInstance(&ApplicationActivationManager, None, CLSCTX_LOCAL_SERVER);
+        if let Ok(m) = manager {
+            if m.ActivateApplication(&HSTRING::from(aumid), PCWSTR::null(), AO_NONE).is_ok() {
+                return Ok(());
+            }
+        }
+    }
+    launch(&format!("shell:AppsFolder\\{aumid}"), "")
+}
+
+/// ShellExecute "open": program, file, folder, shell: location or URL. Call it
+/// on a thread of its own (it initialises COM as single-threaded).
+pub(crate) fn launch(target: &str, args: &str) -> Result<(), String> {
     unsafe {
         // ShellExecute may use COM (shell: folders, file associations).
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE);

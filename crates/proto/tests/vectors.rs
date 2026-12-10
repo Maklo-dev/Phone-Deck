@@ -11,7 +11,8 @@
 
 use deck_proto::{
     read_msg, write_msg, ActionDesc, ActionKind, AudioApp, AudioState, BatteryInfo, ClientMsg, MediaInfo, MetricDesc,
-    NotificationInfo, NotificationsState, ServerMsg, Unit, MASTER_VOLUME, PROTOCOL_VERSION,
+    NotificationAction, NotificationActionKind, NotificationInfo, NotificationsState, ServerMsg, Unit, MASTER_VOLUME,
+    PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -107,11 +108,31 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
                         title: "Kuba".into(),
                         body: "gramy dziś? 🎮".into(),
                         age_s: 75,
+                        actions: vec![
+                            NotificationAction { kind: NotificationActionKind::OpenApp, label: "Discord".into() },
+                            NotificationAction { kind: NotificationActionKind::CopyText, label: String::new() },
+                        ],
                     },
-                    NotificationInfo { id: 7, app: "Outlook".into(), title: "Faktura".into(), body: String::new(), age_s: 0 },
+                    NotificationInfo {
+                        id: 7,
+                        app: "Outlook".into(),
+                        title: "Kod logowania".into(),
+                        body: "Twój kod: 123456, https://example.com/x".into(),
+                        age_s: 0,
+                        actions: vec![
+                            NotificationAction { kind: NotificationActionKind::CopyCode, label: "123456".into() },
+                            NotificationAction { kind: NotificationActionKind::OpenLink, label: "example.com".into() },
+                        ],
+                    },
                 ],
             })),
         ),
+        (
+            "server_notification_action_done",
+            enc(&ServerMsg::NotificationActionDone { id: 7, ok: true, message: "skopiowano kod 123456".into() }),
+        ),
+        ("client_notification_action", enc(&ClientMsg::NotificationAction { id: 4_000_000_001, index: 1 })),
+        ("client_clear_notifications", enc(&ClientMsg::ClearNotifications)),
         (
             "server_notifications_unavailable",
             enc(&ServerMsg::Notifications(NotificationsState {

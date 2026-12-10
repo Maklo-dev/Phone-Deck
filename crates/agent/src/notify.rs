@@ -9,7 +9,8 @@
 //! otherwise the snapshot is refreshed every few seconds, only while a phone
 //! is connected.
 
-use deck_proto::{NotificationInfo, NotificationsState, ServerMsg};
+use crate::{actions, clipboard, extract};
+use deck_proto::{NotificationAction, NotificationActionKind, NotificationInfo, NotificationsState, ServerMsg};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
@@ -177,12 +178,11 @@ fn cleanup(listener: &UserNotificationListener, token: Option<i64>) {
 
 fn snapshot(l: &UserNotificationListener) -> windows::core::Result<Vec<NotificationInfo>> {
     let list = l.GetNotificationsAsync(NotificationKinds::Toast)?.get()?;
-    let ft = unsafe { GetSystemTimeAsFileTime() };
-    let now = ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64;
+    let now = filetime_now();
     let mut items = Vec::new();
     for i in 0..list.Size()? {
         if let Ok(n) = list.GetAt(i) {
-            if let Ok(info) = describe(&n, now) {
+            if let Ok((info, _)) = plan(&n, now) {
                 items.push(info);
             }
         }
@@ -192,13 +192,34 @@ fn snapshot(l: &UserNotificationListener) -> windows::core::Result<Vec<Notificat
     Ok(items)
 }
 
-fn describe(n: &UserNotification, now: i64) -> windows::core::Result<NotificationInfo> {
-    let app = n
-        .AppInfo()
-        .and_then(|a| a.DisplayInfo())
-        .and_then(|d| d.DisplayName())
+fn filetime_now() -> i64 {
+    let ft = unsafe { GetSystemTimeAsFileTime() };
+    ((ft.dwHighDateTime as i64) << 32) | ft.dwLowDateTime as i64
+}
+
+/// What an action does, kept on the agent: the phone only ever sends an index.
+enum Payload {
+    App(String),
+    Code(String),
+    Link(String),
+    Text(String),
+}
+
+/// The notification as the phone sees it, plus what each of its actions would
+/// do. Both the list sent to the phone and `act` use this, so indexes match.
+fn plan(n: &UserNotification, now: i64) -> windows::core::Result<(NotificationInfo, Vec<Payload>)> {
+    let app_info = n.AppInfo().ok();
+    let app = app_info
+        .as_ref()
+        .and_then(|a| a.DisplayInfo().ok())
+        .and_then(|d| d.DisplayName().ok())
         .map(|s| s.to_string())
         .unwrap_or_default();
+    let aumid = app_info
+        .as_ref()
+        .and_then(|a| a.AppUserModelId().ok())
+        .map(|s| s.to_string())
+        .filter(|s| !s.is_empty());
     let texts = n.Notification()?.Visual()?.GetBinding(&KnownNotificationBindings::ToastGeneric()?)?.GetTextElements()?;
     let mut lines = Vec::new();
     for i in 0..texts.Size()? {
@@ -207,12 +228,115 @@ fn describe(n: &UserNotification, now: i64) -> windows::core::Result<Notificatio
             lines.push(t);
         }
     }
+    let title = lines.first().cloned().unwrap_or_default();
+    let body = lines.get(1..).map(|r| r.join("\n")).unwrap_or_default();
+    let all = if body.is_empty() { title.clone() } else { format!("{title}\n{body}") };
+
+    let mut actions = Vec::new();
+    let mut payloads = Vec::new();
+    let mut add = |kind, label: String, payload| {
+        actions.push(NotificationAction { kind, label });
+        payloads.push(payload);
+    };
+    if let Some(id) = aumid {
+        add(NotificationActionKind::OpenApp, app.clone(), Payload::App(id));
+    }
+    if let Some(code) = extract::find_code(&all) {
+        add(NotificationActionKind::CopyCode, code.clone(), Payload::Code(code));
+    }
+    for url in extract::find_links(&all, 2) {
+        add(NotificationActionKind::OpenLink, extract::link_host(&url), Payload::Link(url));
+    }
+    if !all.trim().is_empty() {
+        add(NotificationActionKind::CopyText, String::new(), Payload::Text(all));
+    }
+
     let created = n.CreationTime()?.UniversalTime; // 100 ns since 1601, same as FILETIME
-    Ok(NotificationInfo {
+    let info = NotificationInfo {
         id: n.Id()?,
         app,
-        title: lines.first().cloned().unwrap_or_default(),
-        body: lines.get(1..).map(|r| r.join("\n")).unwrap_or_default(),
+        title,
+        body,
         age_s: ((now - created).max(0) / 10_000_000).min(u32::MAX as i64) as u32,
-    })
+        actions,
+    };
+    Ok((info, payloads))
+}
+
+/// Runs action `index` of notification `id`, as worked out again from the
+/// notification itself. Returns what to tell the user.
+pub fn act(id: u32, index: u8) -> Result<String, String> {
+    let l = UserNotificationListener::Current().map_err(|e| format!("powiadomienia niedostępne: {e}"))?;
+    let n = l.GetNotification(id).map_err(|_| "tego powiadomienia już nie ma w Windows".to_string())?;
+    let (_, payloads) = plan(&n, filetime_now()).map_err(|e| format!("nie można odczytać powiadomienia: {e}"))?;
+    let payload = payloads.into_iter().nth(index as usize).ok_or("nieznana akcja")?;
+    match payload {
+        Payload::Code(code) => {
+            clipboard::set_text(&code, true)?;
+            Ok(format!("skopiowano kod {code} do schowka PC"))
+        }
+        Payload::Text(text) => {
+            clipboard::set_text(&text, false)?;
+            Ok("skopiowano tekst do schowka PC".into())
+        }
+        // Shell calls want a single-threaded COM apartment: a thread of their own.
+        Payload::Link(url) => {
+            let host = extract::link_host(&url);
+            on_own_thread(move || actions::launch(&url, ""))?;
+            Ok(format!("otwarto {host} na PC"))
+        }
+        Payload::App(aumid) => {
+            on_own_thread(move || actions::open_app(&aumid))?;
+            Ok("otwarto aplikację na PC".into())
+        }
+    }
+}
+
+fn on_own_thread(f: impl FnOnce() -> Result<(), String> + Send + 'static) -> Result<(), String> {
+    thread::spawn(f).join().unwrap_or_else(|_| Err("nie udało się".into()))
+}
+
+/// `deck-agentw --test-notification`: shows a Windows notification under the
+/// agent's own package identity, with a sample code and link, to check the
+/// whole path (Windows -> agent -> phone -> action). Needs the packaged exe.
+pub fn show_test() -> i32 {
+    use windows::core::HSTRING;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::UI::Notifications::{ToastNotification, ToastNotificationManager};
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    if package_name().is_none() {
+        log!("test notification: needs package identity, run the installed deck-agentw.exe (see packaging/README.md)");
+        return 1;
+    }
+    let shown = (|| -> windows::core::Result<()> {
+        let xml = XmlDocument::new()?;
+        xml.LoadXml(&HSTRING::from(TEST_TOAST))?;
+        let toast = ToastNotification::CreateToastNotification(&xml)?;
+        ToastNotificationManager::CreateToastNotifier()?.Show(&toast)
+    })();
+    match shown {
+        Ok(()) => {
+            log!("test notification shown");
+            0
+        }
+        Err(e) => {
+            log!("test notification failed: {e}");
+            1
+        }
+    }
+}
+
+const TEST_TOAST: &str = "<toast><visual><binding template=\"ToastGeneric\">\
+<text>Phone Deck: test</text>\
+<text>Kod weryfikacyjny: 482913. Link: https://example.com/phonedeck</text>\
+</binding></visual></toast>";
+
+pub fn clear_all() {
+    match UserNotificationListener::Current().and_then(|l| l.ClearNotifications()) {
+        Ok(()) => log!("notifications: cleared all"),
+        Err(e) => log!("notifications: clear all failed: {e}"),
+    }
 }

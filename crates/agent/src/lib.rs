@@ -7,8 +7,10 @@ mod logging;
 mod actions;
 mod adb;
 mod audio;
+mod clipboard;
 mod crash;
 mod eco;
+mod extract;
 mod install;
 mod media;
 mod notify;
@@ -34,6 +36,8 @@ usage: deck-agent [options]
   --no-eco          no EcoQoS / low priority
   --audio           print the volume mixer and exit
   --media           print what is playing and exit
+  --test-notification  show a Windows notification with a sample code and link
+                    (installed deck-agentw.exe only: it needs package identity)
   --install         copy deck-agentw.exe to %LOCALAPPDATA%\\PhoneDeck, start it with Windows
   --uninstall       remove the autostart entry
   --bench [ms] [n]  cost of each sensor per sample";
@@ -50,6 +54,7 @@ enum Command {
     Run,
     Audio,
     Media,
+    TestNotification,
     Install,
     Uninstall,
     Bench(u64, u32),
@@ -67,6 +72,7 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--no-tray" => opts.no_tray = true,
             "--no-eco" => opts.no_eco = true,
             "--audio" => cmd = Command::Audio,
+            "--test-notification" => cmd = Command::TestNotification,
             "--media" => cmd = Command::Media,
             "--install" => cmd = Command::Install,
             "--uninstall" => cmd = Command::Uninstall,
@@ -117,6 +123,10 @@ pub fn run() -> i32 {
         Command::Media => {
             println!("{}", media::describe_now());
             return 0;
+        }
+        Command::TestNotification => {
+            logging::init();
+            return notify::show_test();
         }
         Command::Install => return install::install(opts.adb.as_deref()),
         Command::Uninstall => return install::uninstall(),
@@ -358,6 +368,28 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                 }
                 Ok(ClientMsg::DismissNotification { id }) => {
                     notify::dismiss(id); // the watcher sends the new list
+                    continue;
+                }
+                Ok(ClientMsg::ClearNotifications) => {
+                    notify::clear_all();
+                    continue;
+                }
+                Ok(ClientMsg::NotificationAction { id, index }) => {
+                    // Opening an app can take a moment: keep the reader responsive.
+                    let out = reader_out.clone();
+                    let _ = thread::Builder::new().name("notify-action".into()).spawn(move || {
+                        let result = notify::act(id, index);
+                        match &result {
+                            Ok(m) => log!("notification {id} action {index}: {m}"),
+                            Err(e) => log!("notification {id} action {index} failed: {e}"),
+                        }
+                        let (ok, message) = match result {
+                            Ok(m) => (true, m),
+                            Err(e) => (false, e),
+                        };
+                        let msg = ServerMsg::NotificationActionDone { id, ok, message };
+                        let _ = write_msg(&mut *out.lock().unwrap(), &msg, &mut Vec::new());
+                    });
                     continue;
                 }
                 Ok(ClientMsg::SetMute { pid, muted }) => {

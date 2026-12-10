@@ -125,6 +125,8 @@ class MainActivity : Activity(), AgentClient.Listener {
         }
         notifications = NotificationsView(this).apply {
             onDismiss = { id -> client.send(Proto.dismissNotification(id)) }
+            onAction = { id, index -> client.send(Proto.notificationAction(id, index)) }
+            onClearAll = { client.send(Proto.clearNotifications()) }
             onCount = { n -> tabs.getOrNull(PAGE_NOTIFICATIONS)?.text = if (n > 0) "Powiadomienia $n" else "Powiadomienia" }
             onNew = { wake() }
         }
@@ -311,6 +313,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             when {
                 text.startsWith("połączono") -> setConnection(host.ifEmpty { "PC" }, true)
                 text.startsWith("łączenie") -> if (!connected) setConnection("łączenie…", false)
+                text.startsWith("niezgodna") -> setConnection("zaktualizuj agenta lub apkę", false)
                 else -> setConnection("brak połączenia", false)
             }
         }
@@ -349,6 +352,10 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     override fun onNotifications(state: NotificationsState) {
         runOnUiThread { notifications.set(state) }
+    }
+
+    override fun onNotificationActionDone(done: ServerMsg.NotificationActionDone) {
+        runOnUiThread { notifications.showResult(done.ok, done.message) }
     }
 
     private fun applyHello(hello: ServerMsg.Hello) {
