@@ -36,6 +36,7 @@ class MainActivity : Activity(), AgentClient.Listener {
     private lateinit var deck: DeckView
     private lateinit var nowPlaying: NowPlayingView
     private lateinit var mixer: MixerView
+    private lateinit var notifications: NotificationsView
     private lateinit var pages: List<View>
     private val ui = Handler(Looper.getMainLooper())
     private val tabs = ArrayList<TextView>()
@@ -97,15 +98,19 @@ class MainActivity : Activity(), AgentClient.Listener {
             onVolume = { pid, v -> client.send(Proto.setVolume(pid, v)) }
             onMute = { pid, m -> client.send(Proto.setMute(pid, m)) }
         }
+        notifications = NotificationsView(this).apply {
+            onDismiss = { id -> client.send(Proto.dismissNotification(id)) }
+            onCount = { n -> tabs.getOrNull(PAGE_NOTIFICATIONS)?.text = if (n > 0) "Powiadomienia ($n)" else "Powiadomienia" }
+        }
         list = ScrollView(this).apply { addView(values) }
-        pages = listOf(charts, deckPage, mixer, list)
+        pages = listOf(charts, deckPage, mixer, notifications, list)
         val content = FrameLayout(this).apply {
             pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) }
         }
         val tabBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 4, 0, 12)
-            for ((i, name) in listOf("Wykresy", "Deck", "Głośność", "Lista").withIndex()) {
+            for ((i, name) in listOf("Wykresy", "Deck", "Głośność", "Powiadomienia", "Lista").withIndex()) {
                 val tab = TextView(this@MainActivity).apply {
                     text = name
                     textSize = 15f
@@ -151,6 +156,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             t.setBackgroundColor(if (i == index) 0xFF2A2A2A.toInt() else Color.TRANSPARENT)
         }
         if (list.visibility == View.VISIBLE) values.text = render()
+        if (notifications.visibility == View.VISIBLE) notifications.refreshAges()
         ui.removeCallbacks(pollMixer)
         if (mixer.visibility == View.VISIBLE) pollMixer.run()
     }
@@ -206,6 +212,10 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     override fun onAudio(state: AudioState) {
         runOnUiThread { mixer.set(state) }
+    }
+
+    override fun onNotifications(state: NotificationsState) {
+        runOnUiThread { notifications.set(state) }
     }
 
     private fun applyHello(hello: ServerMsg.Hello) {
@@ -324,6 +334,7 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     private companion object {
         const val INTERVAL_MS = 500
+        const val PAGE_NOTIFICATIONS = 3
         val PHONE_KEYS = arrayOf("phone.battery", "phone.temp")
     }
 }

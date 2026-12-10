@@ -18,7 +18,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [ ] Android app UI: configurable tiles and layouts
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
-- [ ] Windows notifications (needs package identity, see below)
+- [x] Windows notifications on the phone (needs package identity: [packaging/](packaging/README.md))
 
 ## Layout
 
@@ -44,6 +44,8 @@ Framing is `u32 LE length + postcard body`.
 8. Phone sends `GetAudio` (only while its mixer page is open), `SetVolume { pid, volume }`,
    `SetMute { pid, muted }`; agent answers each with `Audio(AudioState)`. `pid = u32::MAX` is the
    master volume, `pid = 0` the Windows system sounds.
+9. Agent sends `Notifications(NotificationsState)`, a full snapshot of the action center (newest
+   first, at most 30), on connect and on every change; phone may send `DismissNotification { id }`.
 
 Both ends skip a whole frame they cannot decode instead of dropping the connection, so a newer
 app or agent with extra messages still works with an older peer.
@@ -133,7 +135,13 @@ Only one agent runs at a time: a second copy cannot bind the port and exits.
 .\target\release\deck-agent.exe --install --adb W:\path\to\platform-tools\adb.exe
 ```
 
-Copies `deck-agentw.exe` to `%LOCALAPPDATA%\PhoneDeck` (so it never locks `target\release`), adds
+Run it from your own terminal. A process started from inside an MSIX-packaged app (for example a
+terminal embedded in a packaged desktop app) inherits that app's file and registry virtualization:
+the copy and the autostart entry would land in the other app's private storage, invisible to
+Windows at the next login.
+
+Copies `deck-agentw.exe` to `%LOCALAPPDATA%\PhoneDeck\app` (so it never locks `target\release`; log
+and `deck.toml` stay in `%LOCALAPPDATA%\PhoneDeck`), adds
 `HKCU\...\CurrentVersion\Run\PhoneDeckAgent` and starts it. No admin needed. Without `--adb` it looks
 for adb in `DECK_ADB`, `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk` and `PATH`.
 The tray icon shows phone and adb status, opens the log (`%LOCALAPPDATA%\PhoneDeck\agent.log`)
@@ -191,6 +199,14 @@ its result is in the agent log.
   a slider and mute. The phone asks every 2 s and only while the page is open; the default device
   is looked up on each call, so switching to headphones just works.
 - `deck-agent --media` and `deck-agent --audio` print both from the console.
+
+### Notifications
+
+Windows notifications from the action center (any app, including phone notifications mirrored
+by Phone Link) appear in the phone's *Powiadomienia* tab; long-press one to remove it from Windows.
+Windows only lets apps with package identity read them, so the agent is registered as a signed
+sparse package: see [packaging/README.md](packaging/README.md). Without it the phone shows why
+notifications are unavailable; everything else works.
 
 ### Crash reports
 

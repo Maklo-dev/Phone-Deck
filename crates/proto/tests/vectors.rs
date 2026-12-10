@@ -11,7 +11,7 @@
 
 use deck_proto::{
     read_msg, write_msg, ActionDesc, ActionKind, AudioApp, AudioState, BatteryInfo, ClientMsg, MediaInfo, MetricDesc,
-    ServerMsg, Unit, MASTER_VOLUME, PROTOCOL_VERSION,
+    NotificationInfo, NotificationsState, ServerMsg, Unit, MASTER_VOLUME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -95,6 +95,32 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
                 ],
             })),
         ),
+        (
+            "server_notifications",
+            enc(&ServerMsg::Notifications(NotificationsState {
+                available: true,
+                reason: String::new(),
+                items: vec![
+                    NotificationInfo {
+                        id: 4_000_000_001,
+                        app: "Discord".into(),
+                        title: "Kuba".into(),
+                        body: "gramy dziś? 🎮".into(),
+                        age_s: 75,
+                    },
+                    NotificationInfo { id: 7, app: "Outlook".into(), title: "Faktura".into(), body: String::new(), age_s: 0 },
+                ],
+            })),
+        ),
+        (
+            "server_notifications_unavailable",
+            enc(&ServerMsg::Notifications(NotificationsState {
+                available: false,
+                reason: "brak zgody".into(),
+                items: vec![],
+            })),
+        ),
+        ("client_dismiss_notification", enc(&ClientMsg::DismissNotification { id: 4_000_000_001 })),
         ("client_subscribe", enc(&ClientMsg::Subscribe { interval_ms: 500 })),
         ("client_get_audio", enc(&ClientMsg::GetAudio)),
         ("client_set_volume_master", enc(&ClientMsg::SetVolume { pid: MASTER_VOLUME, volume: 30 })),

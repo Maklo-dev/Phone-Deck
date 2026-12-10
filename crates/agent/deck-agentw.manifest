@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!--
+  Embedded into deck-agentw.exe (see build.rs). Ties the exe to the sparse package
+  in packaging/AppxManifest.xml: publisher, packageName and applicationId must match it.
+  Without the package registered, the exe simply runs without identity.
+-->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity version="0.1.0.0" name="PhoneDeck.Agent" type="win32" />
+  <msix xmlns="urn:schemas-microsoft-com:msix.v1"
+        publisher="CN=PhoneDeck Local Dev"
+        packageName="PhoneDeck.Agent"
+        applicationId="Agent" />
+</assembly>

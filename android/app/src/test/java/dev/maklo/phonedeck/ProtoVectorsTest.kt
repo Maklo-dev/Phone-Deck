@@ -109,6 +109,28 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun notifications() {
+        assertEquals(
+            ServerMsg.Notifications(
+                NotificationsState(
+                    available = true,
+                    reason = "",
+                    items = listOf(
+                        NotificationInfo(4_000_000_001, "Discord", "Kuba", "gramy dziś? 🎮", 75),
+                        NotificationInfo(7, "Outlook", "Faktura", "", 0),
+                    ),
+                ),
+            ),
+            decode("server_notifications"),
+        )
+        assertEquals(
+            ServerMsg.Notifications(NotificationsState(false, "brak zgody", emptyList())),
+            decode("server_notifications_unavailable"),
+        )
+        assertArrayEquals(vector("client_dismiss_notification"), Proto.dismissNotification(4_000_000_001))
+    }
+
+    @Test
     fun mixerCommands() {
         assertArrayEquals(vector("client_get_audio"), Proto.getAudio())
         assertArrayEquals(vector("client_set_volume_master"), Proto.setVolume(Proto.MASTER_VOLUME, 30))

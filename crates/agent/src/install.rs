@@ -21,11 +21,19 @@ pub fn install(adb: Option<&Path>) -> i32 {
     if !src.is_file() {
         return fail(&format!("{} not found: build it with `cargo build --release`", src.display()));
     }
-    let Some(dir) = app_dir() else { return fail("LOCALAPPDATA is not set") };
+    let Some(data) = app_dir() else { return fail("LOCALAPPDATA is not set") };
+    // The exe lives in its own subfolder: with package identity (packaging/), that
+    // folder becomes the package's install location, which the agent may not write
+    // to. Log and deck.toml stay one level up, in the writable data folder.
+    let dir = data.join("app");
     if let Err(e) = std::fs::create_dir_all(&dir) {
         return fail(&format!("cannot create {}: {e}", dir.display()));
     }
     let dst = dir.join("deck-agentw.exe");
+    let legacy = data.join("deck-agentw.exe");
+    if legacy.exists() && std::fs::remove_file(&legacy).is_err() {
+        return fail(&format!("{} is in use: quit the agent from the tray icon first", legacy.display()));
+    }
     if let Err(e) = std::fs::copy(&src, &dst) {
         return fail(&format!(
             "cannot copy to {} ({e}). If the agent is running, quit it from the tray icon first.",

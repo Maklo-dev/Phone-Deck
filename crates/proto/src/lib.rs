@@ -62,6 +62,27 @@ pub enum ServerMsg {
     Media(Option<MediaInfo>),
     /// Volume mixer: the answer to `GetAudio`, `SetVolume` and `SetMute`.
     Audio(AudioState),
+    /// Windows notifications in the action center, newest first. A full snapshot
+    /// (the list is short), sent on connect and whenever it changes.
+    Notifications(NotificationsState),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct NotificationsState {
+    /// False when the agent cannot read notifications; `reason` says why.
+    pub available: bool,
+    pub reason: String,
+    pub items: Vec<NotificationInfo>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct NotificationInfo {
+    pub id: u32,
+    pub app: String,
+    pub title: String,
+    pub body: String,
+    /// Seconds since it arrived, as of this message (no clock sync needed).
+    pub age_s: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -132,6 +153,8 @@ pub enum ClientMsg {
     /// Set a volume in percent; `pid` is an app from `AudioState` or [`MASTER_VOLUME`].
     SetVolume { pid: u32, volume: u8 },
     SetMute { pid: u32, muted: bool },
+    /// Remove notification `id` from the Windows action center.
+    DismissNotification { id: u32 },
 }
 
 /// Values as Android reports them (`ACTION_BATTERY_CHANGED`, `BatteryManager`).

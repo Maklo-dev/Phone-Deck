@@ -1,0 +1,56 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse package ("packaging with external location"): contains no program files.
+  It only gives identity to %LOCALAPPDATA%\PhoneDeck\app\deck-agentw.exe, which Windows
+  requires before an app may read notifications (userNotificationListener).
+  Publisher must equal the signing certificate's subject and the exe's embedded manifest.
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap3="http://schemas.microsoft.com/appx/manifest/uap/windows10/3"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:desktop6="http://schemas.microsoft.com/appx/manifest/desktop/windows10/6"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap3 uap10 desktop6 rescap">
+
+  <!-- Bump Version on every manifest change: Windows reuses an already staged package of
+       the same version and silently ignores the new manifest. -->
+  <Identity Name="PhoneDeck.Agent" Publisher="CN=PhoneDeck Local Dev" Version="0.1.1.0" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Phone Deck Agent</DisplayName>
+    <PublisherDisplayName>Phone Deck (local)</PublisherDisplayName>
+    <Logo>logo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+    <!-- Write the log and deck.toml to the real %LOCALAPPDATA%\PhoneDeck, not a per-package copy. -->
+    <desktop6:FileSystemWriteVirtualization>disabled</desktop6:FileSystemWriteVirtualization>
+    <desktop6:RegistryWriteVirtualization>disabled</desktop6:RegistryWriteVirtualization>
+  </Properties>
+
+  <Resources>
+    <Resource Language="pl-pl" />
+  </Resources>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0" />
+  </Dependencies>
+
+  <Capabilities>
+    <uap3:Capability Name="userNotificationListener" />
+    <rescap:Capability Name="runFullTrust" />
+    <rescap:Capability Name="unvirtualizedResources" />
+  </Capabilities>
+
+  <Applications>
+    <Application Id="Agent" Executable="deck-agentw.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        DisplayName="Phone Deck Agent"
+        Description="PC agent for the Phone Deck app"
+        BackgroundColor="transparent"
+        Square150x150Logo="logo.png"
+        Square44x44Logo="logo.png"
+        AppListEntry="none" />
+    </Application>
+  </Applications>
+</Package>

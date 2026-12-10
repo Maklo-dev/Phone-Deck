@@ -21,6 +21,7 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         fun onActionDone(done: ServerMsg.ActionDone)
         fun onMedia(info: MediaInfo?)
         fun onAudio(state: AudioState)
+        fun onNotifications(state: NotificationsState)
     }
 
     @Volatile private var socket: Socket? = null
@@ -97,6 +98,7 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.ActionDone -> listener.onActionDone(msg)
                             is ServerMsg.Media -> listener.onMedia(msg.info)
                             is ServerMsg.Audio -> listener.onAudio(msg.state)
+                            is ServerMsg.Notifications -> listener.onNotifications(msg.state)
                             is ServerMsg.Unknown -> {}
                         }
                     }

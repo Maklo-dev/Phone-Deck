@@ -11,6 +11,7 @@ mod crash;
 mod eco;
 mod install;
 mod media;
+mod notify;
 mod sensors;
 mod tray;
 
@@ -139,6 +140,7 @@ pub fn run() -> i32 {
     unsafe {
         let _ = windows::Win32::System::Com::CoIncrementMTAUsage();
     }
+    notify::check_at_startup();
     if !opts.no_eco {
         eco::enable();
     }
@@ -354,6 +356,10 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                     send_audio(&reader_out);
                     continue;
                 }
+                Ok(ClientMsg::DismissNotification { id }) => {
+                    notify::dismiss(id); // the watcher sends the new list
+                    continue;
+                }
                 Ok(ClientMsg::SetMute { pid, muted }) => {
                     if let Err(e) = audio::set_mute(pid, muted) {
                         log!("audio: mute of {pid} failed: {e}");
@@ -384,8 +390,9 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     write_msg(&mut *out.lock().unwrap(), &hello, &mut buf)?;
     let buttons = ServerMsg::Actions(deck.iter().map(|a| a.desc.clone()).collect());
     write_msg(&mut *out.lock().unwrap(), &buttons, &mut buf)?;
-    // Now playing: event-driven, lives exactly as long as this connection.
+    // Now playing and notifications: event-driven, live exactly as long as this connection.
     let _media = media::watch(out.clone());
+    let _notifications = notify::watch(out.clone());
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];

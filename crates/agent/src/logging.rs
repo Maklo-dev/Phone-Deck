@@ -33,9 +33,11 @@ pub fn init() {
         .append(!too_big)
         .write(true)
         .truncate(too_big)
-        .open(&path)
-        .ok();
-    *FILE.lock().unwrap() = file;
+        .open(&path);
+    match file {
+        Ok(f) => *FILE.lock().unwrap() = Some(f),
+        Err(e) => eprintln!("deck-agent: cannot open log {}: {e}", path.display()),
+    }
 }
 
 pub fn write(args: std::fmt::Arguments) {
@@ -44,6 +46,8 @@ pub fn write(args: std::fmt::Arguments) {
     // In the windowless build there is no stderr; Rust silently drops the write.
     eprint!("deck-agent {line}");
     if let Some(f) = FILE.lock().unwrap().as_mut() {
-        let _ = f.write_all(line.as_bytes());
+        if let Err(e) = f.write_all(line.as_bytes()) {
+            eprintln!("deck-agent: log write failed: {e}");
+        }
     }
 }

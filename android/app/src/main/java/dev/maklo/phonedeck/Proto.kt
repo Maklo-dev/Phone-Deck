@@ -68,6 +68,15 @@ object Proto {
                     durationMs = r.varint(),
                 ),
             )
+            6 -> ServerMsg.Notifications(
+                NotificationsState(
+                    available = r.bool(),
+                    reason = r.string(),
+                    items = List(r.int()) {
+                        NotificationInfo(id = r.varint(), app = r.string(), title = r.string(), body = r.string(), ageS = r.varint())
+                    },
+                ),
+            )
             5 -> ServerMsg.Audio(
                 AudioState(
                     master = r.u8(),
@@ -94,6 +103,9 @@ object Proto {
     /** ClientMsg::SetVolume { pid, volume } (volume is a u8: one raw byte). */
     fun setVolume(pid: Long, volume: Int): ByteArray =
         frame(byteArrayOf(5) + varint(pid) + byteArrayOf(volume.coerceIn(0, 100).toByte()))
+
+    /** ClientMsg::DismissNotification { id } */
+    fun dismissNotification(id: Long): ByteArray = frame(byteArrayOf(7) + varint(id))
 
     /** ClientMsg::SetMute { pid, muted } */
     fun setMute(pid: Long, muted: Boolean): ByteArray =
@@ -201,6 +213,8 @@ sealed interface ServerMsg {
 
     data class Audio(val state: AudioState) : ServerMsg
 
+    data class Notifications(val state: NotificationsState) : ServerMsg
+
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg
 }
@@ -221,6 +235,12 @@ data class MediaInfo(
 )
 
 data class AudioState(val master: Int, val masterMuted: Boolean, val apps: List<AudioApp>)
+
+/** `available` false: the agent cannot read notifications and `reason` says why. */
+data class NotificationsState(val available: Boolean, val reason: String, val items: List<NotificationInfo>)
+
+/** `ageS`: seconds since it arrived, as of when the message was built. */
+data class NotificationInfo(val id: Long, val app: String, val title: String, val body: String, val ageS: Long)
 
 /** `pid` 0 is Windows system sounds. */
 data class AudioApp(val pid: Long, val name: String, val volume: Int, val muted: Boolean, val active: Boolean)
