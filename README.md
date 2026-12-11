@@ -17,6 +17,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Phone-side history (last 20 min) and chart tiles drawn on a Canvas
 - [x] Chart history saved on the phone: 24 h of 10 s and 30 days of 5 min buckets, chart windows
   from 1 minute to 30 days
+- [x] PC off: the phone shows only a power button that wakes the PC (Wake-on-LAN over Wi-Fi)
 - [ ] Android app UI: configurable tiles and layouts
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
@@ -29,9 +30,9 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | Crate | What it is |
 |---|---|
 | `crates/proto` | Wire protocol shared by agent and phone |
-| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
+| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
-| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`ChartView.kt`), text list |
+| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`ChartView.kt`), power button and Wake-on-LAN (`PowerView.kt`, `Wake.kt`), text list |
 
 ## Protocol
 
@@ -52,6 +53,9 @@ Framing is `u32 LE length + postcard body`.
    first, at most 30, each with the `actions` the agent found for it), on connect and on every
    change. Phone may send `DismissNotification { id }`, `NotificationAction { id, index }` (answered
    with `NotificationActionDone { id, ok, message }`) and `ClearNotifications`.
+10. Agent sends `Wake(Option<WakeTarget>)` after `Hello`: the network adapter that can wake the PC
+   (name, MAC, IPv4 address and prefix, wired, whether Windows lets it wake the PC). The phone keeps
+   it for when the PC is off. Added without a version bump: older peers skip it.
 
 `Hello` carries `PROTOCOL_VERSION` (now 2). It is bumped on every change that is not purely
 additive, and the phone refuses an agent with another version ("zaktualizuj agenta lub apkę")
@@ -312,6 +316,45 @@ All history and drawing live on the phone; the agent only streams current values
   the Path and the per-column arrays are reused, so drawing allocates nothing per point.
 - Cost on the POCO X6 5G at 2 frames/s: ~4% of one core with the 1m window, ~5% with 5m, ~7%
   with 15m (the *Lista* tab alone is ~5%).
+
+### PC off: one power button
+
+When the PC is off or asleep, the phone shows nothing but a power button. A press sends a
+Wake-on-LAN "magic packet" (6 × `FF`, then the PC's MAC 16 times) over Wi-Fi, and the PC's network
+adapter, which keeps listening while the PC is off, powers it on. The agent does not have to run
+for that.
+
+- **Which adapter**: the agent looks it up at the start of every session and sends it in `Wake`:
+  an onboard or PCIe adapter (its Plug and Play id starts with `PCI\`) that is up with an IPv4
+  gateway, wired before Wi-Fi. USB adapters, like the phone's own USB tethering, and virtual ones
+  are skipped: they cannot wake a PC that is off. The agent also asks Windows whether the adapter
+  may wake the PC (what `powercfg /devicequery wake_armed` lists). `deck-agent --wake` prints it all.
+  The phone keeps the last one it got, so it knows where to send once the PC is gone.
+- **When the PC counts as off**: the agent does not answer and Android has reported no USB host
+  for 3 s (the PC re-detecting the phone takes well under a second). On sleep and on shutdown
+  Android reports the USB host gone within seconds. Unplugging the cable looks the same, so the
+  button shows then too; pressing it does no harm.
+- **Battery**: while the PC is off, the screen stays on only if the phone is charging; on battery
+  it is left to turn off as usual.
+- After a press the screen counts the time until the PC is back; after 2 minutes it says what to
+  check. The *Lista* tab shows the adapter and whether waking would work from here right now.
+
+What it needs:
+
+| Where | What |
+|---|---|
+| PC | a network cable: Wi-Fi adapters can rarely wake a PC that is off |
+| Windows | Device Manager → network adapter → *Power Management*: allow the device to wake the computer; *Advanced*: *Wake on Magic Packet* enabled |
+| BIOS/UEFI | wake by the network adapter from off: on MSI boards *Resume By PCI-E Device* enabled and *ErP Ready* disabled; elsewhere *Wake on LAN* or *Power On By PCI-E* |
+| Phone | Wi-Fi on, in the same network as the PC: with the PC off there is no USB link, and mobile data cannot reach the home network |
+
+Waking from sleep needs only the Windows settings; waking from a full shutdown needs the BIOS too.
+
+To see the screen while the PC is on (debug builds only):
+
+```powershell
+adb shell am start -n dev.maklo.phonedeck/.MainActivity --ez demo_pc_off true
+```
 
 ### How the agent keeps `adb reverse` alive
 

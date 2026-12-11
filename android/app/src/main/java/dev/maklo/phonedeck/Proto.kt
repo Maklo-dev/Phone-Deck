@@ -72,6 +72,17 @@ object Proto {
                 ),
             )
             7 -> ServerMsg.NotificationActionDone(id = r.varint(), ok = r.bool(), message = r.string())
+            8 -> ServerMsg.Wake(
+                if (!r.bool()) null
+                else WakeTarget(
+                    adapter = r.string(),
+                    mac = r.raw(6), // [u8; 6]: six raw bytes, no length
+                    ipv4 = r.raw(4).toInt(),
+                    prefix = r.u8(),
+                    wired = r.bool(),
+                    armed = if (!r.bool()) null else r.bool(),
+                ),
+            )
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
@@ -187,6 +198,13 @@ object Proto {
             return (z ushr 1) xor -(z and 1)
         }
 
+        /** A fixed-size byte array ([u8; n] in Rust: no length on the wire), big-endian into a Long. */
+        fun raw(n: Int): Long {
+            var v = 0L
+            repeat(n) { v = (v shl 8) or u8().toLong() }
+            return v
+        }
+
         fun string(): String {
             val n = int()
             check(pos + n <= len) { "truncated string" }
@@ -238,9 +256,26 @@ sealed interface ServerMsg {
     /** Result of a notification action; `message` is ready to show. */
     data class NotificationActionDone(val id: Long, val ok: Boolean, val message: String) : ServerMsg
 
+    /** Where to send Wake-on-LAN once the PC is off; null: the PC has no adapter for it. */
+    data class Wake(val target: WakeTarget?) : ServerMsg
+
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg
 }
+
+/**
+ * Mirrors `WakeTarget`: the PC's network adapter that a magic packet wakes.
+ * [mac] holds the 6 bytes in its low 48 bits, [ipv4] the address big-endian.
+ */
+data class WakeTarget(
+    val adapter: String,
+    val mac: Long,
+    val ipv4: Int,
+    val prefix: Int,
+    val wired: Boolean,
+    /** Windows lets the adapter wake the PC; null: the agent could not tell. */
+    val armed: Boolean?,
+)
 
 /** Order must match `ActionKind` in crates/proto: the variant index is on the wire. */
 enum class ActionKind { Media, Volume, Hotkey, Launch }

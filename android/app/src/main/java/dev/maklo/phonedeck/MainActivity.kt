@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.content.pm.ApplicationInfo
 import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.os.BatteryManager
@@ -65,6 +66,44 @@ class MainActivity : Activity(), AgentClient.Listener {
     /** For each persisted chart key: its index in [historyKeys], or -1 if the PC lacks it. */
     private var persistIndex = IntArray(0)
     private val persistValues = FloatArray(ChartView.CHART_KEYS.size)
+
+    // ---- PC off: only a power button (Wake-on-LAN). UI thread only. ----
+    private lateinit var powerView: PowerView
+
+    /** Where to send Wake-on-LAN: learned from the agent, kept across restarts. */
+    private var wakeTarget: WakeTarget? = null
+
+    /** The agent reported that the PC has no adapter that could wake it. */
+    private var wakeNoAdapter = false
+
+    /** Android's USB state: false once the PC's USB port goes quiet (PC off or asleep). */
+    private var usbHost = true
+    private var usbGoneAt = 0L
+    private var pcOff = false
+    private var wakeSentAt = 0L
+    private var wakeNote = ""
+
+    /** Debug builds only: `--ez demo_pc_off true` shows the button with the PC on, for testing. */
+    private var demoPcOff = false
+
+    private val usbReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val host = intent.getBooleanExtra("connected", false)
+            val now = SystemClock.elapsedRealtime()
+            if (host) {
+                usbGoneAt = 0L
+            } else if (usbGoneAt == 0L) {
+                // The state at registration is not a flap: started with the PC off, go straight to the button.
+                usbGoneAt = if (isInitialStickyBroadcast) now - PC_OFF_AFTER_MS else now
+            }
+            usbHost = host
+            ui.removeCallbacks(pcOffCheck)
+            if (!host) ui.postDelayed(pcOffCheck, PC_OFF_AFTER_MS)
+            updatePcOff()
+        }
+    }
+    private val pcOffCheck = Runnable { updatePcOff() }
+    private val waitTick = Runnable { if (pcOff) showPowerStatus() }
     private val ui = Handler(Looper.getMainLooper())
 
     private val client = AgentClient(INTERVAL_MS, this)
@@ -149,6 +188,13 @@ class MainActivity : Activity(), AgentClient.Listener {
             null
         }
         prefs = getSharedPreferences("ui", MODE_PRIVATE)
+        wakeTarget = Wake.load(prefs)
+        demoPcOff = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
+            intent.getBooleanExtra("demo_pc_off", false)
+        powerView = PowerView(this).apply {
+            visibility = View.GONE
+            onPress = ::sendWake
+        }
         charts = ChartView(this).apply {
             latest = ::latest
             store = this@MainActivity.store
@@ -212,6 +258,9 @@ class MainActivity : Activity(), AgentClient.Listener {
             addView(shell, FrameLayout.LayoutParams(-1, -1).apply {
                 setMargins(margin.toInt(), ((SHIFT_DP + 2) * dp).toInt(), margin.toInt(), margin.toInt())
             })
+            addView(powerView, FrameLayout.LayoutParams(-1, -1).apply {
+                setMargins(margin.toInt(), margin.toInt(), margin.toInt(), margin.toInt())
+            })
             // Full screen: keep content out of the camera cutout only.
             setOnApplyWindowInsetsListener { v, insets ->
                 if (Build.VERSION.SDK_INT >= 28) {
@@ -238,8 +287,12 @@ class MainActivity : Activity(), AgentClient.Listener {
     override fun onStart() {
         super.onStart()
         client.start()
-        // Sticky broadcast: delivers the current state at once, then every change.
+        // Sticky broadcasts: deliver the current state at once, then every change.
         registerReceiver(batteryReceiver, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
+        val usb = IntentFilter(USB_STATE)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(usbReceiver, usb, Context.RECEIVER_NOT_EXPORTED)
+        else registerReceiver(usbReceiver, usb)
+        if (pcOff) showPowerStatus() // restarts the countdown stopped in onStop
         if (mixer.visibility == View.VISIBLE) pollMixer.run()
         ui.postDelayed(pixelShift, SHIFT_EVERY_MS)
         wake()
@@ -249,7 +302,10 @@ class MainActivity : Activity(), AgentClient.Listener {
         ui.removeCallbacks(pollMixer)
         ui.removeCallbacks(pixelShift)
         ui.removeCallbacks(dimRunnable)
+        ui.removeCallbacks(pcOffCheck)
+        ui.removeCallbacks(waitTick)
         unregisterReceiver(batteryReceiver)
+        unregisterReceiver(usbReceiver)
         client.stop()
         store?.flush() // the buckets in progress, before the app may be killed in the background
         super.onStop()
@@ -283,8 +339,10 @@ class MainActivity : Activity(), AgentClient.Listener {
         override fun run() {
             val dp = resources.displayMetrics.density
             val (x, y) = SHIFT_PATTERN[shiftStep++ % SHIFT_PATTERN.size]
-            shell.translationX = x * SHIFT_DP / 2 * dp
-            shell.translationY = y * SHIFT_DP / 2 * dp
+            for (v in arrayOf(shell, powerView)) {
+                v.translationX = x * SHIFT_DP / 2 * dp
+                v.translationY = y * SHIFT_DP / 2 * dp
+            }
             ui.postDelayed(this, SHIFT_EVERY_MS)
         }
     }
@@ -403,6 +461,85 @@ class MainActivity : Activity(), AgentClient.Listener {
         connection.text = if (ok) "●" else "○  $text"
         connection.contentDescription = text
         connection.setTextColor(if (ok) Theme.TEXT_2 else Theme.TEXT_3)
+        if (ok) wakeSentAt = 0L
+        updatePcOff()
+    }
+
+    // ---- PC off: one power button ----
+
+    /**
+     * The PC counts as off when the agent is unreachable and the USB port has
+     * been quiet for a few seconds (shorter gaps are the PC re-detecting the
+     * phone). Only with a wake target: without one the button could do nothing.
+     */
+    private fun updatePcOff() {
+        val off = demoPcOff || (wakeTarget != null && !connected && usbGoneAt != 0L &&
+            SystemClock.elapsedRealtime() - usbGoneAt >= PC_OFF_AFTER_MS)
+        if (off == pcOff) return
+        pcOff = off
+        shell.visibility = if (off) View.INVISIBLE else View.VISIBLE
+        powerView.visibility = if (off) View.VISIBLE else View.GONE
+        if (off) showPowerStatus() else ui.removeCallbacks(waitTick)
+        updateKeepScreenOn()
+    }
+
+    private fun showPowerStatus() {
+        ui.removeCallbacks(waitTick)
+        val sent = wakeSentAt
+        if (sent == 0L) {
+            powerView.status = "PC jest wyłączony"
+            powerView.hint = ""
+            return
+        }
+        val s = (SystemClock.elapsedRealtime() - sent) / 1000
+        if (s * 1000 < WAKE_TIMEOUT_MS) {
+            powerView.status = "Wysłano sygnał, czekam na PC… %d:%02d".format(s / 60, s % 60)
+            powerView.hint = wakeNote
+            ui.postDelayed(waitTick, 1000)
+        } else {
+            powerView.status = "PC się nie uruchomił"
+            powerView.hint = wakeTarget?.let { Wake.hints(it) } ?: ""
+        }
+    }
+
+    private fun sendWake() {
+        val t = wakeTarget
+        if (t == null) { // demo mode before the agent told us anything
+            powerView.status = "Nie znam jeszcze karty sieciowej PC"
+            return
+        }
+        powerView.status = "Wysyłam sygnał…"
+        powerView.hint = ""
+        val app = applicationContext
+        Thread({
+            val result = Wake.send(app, t)
+            runOnUiThread { onWakeSent(result) }
+        }, "wake-on-lan").start()
+    }
+
+    private fun onWakeSent(r: Wake.Result) {
+        when (r) {
+            is Wake.Result.Sent -> {
+                wakeSentAt = SystemClock.elapsedRealtime()
+                wakeNote = if (r.sameNetwork) "" else "Telefon jest w innej sieci Wi-Fi niż PC"
+                showPowerStatus()
+            }
+            Wake.Result.NoWifi -> {
+                powerView.status = "Włącz Wi-Fi w telefonie"
+                powerView.hint = "Sygnał budzenia idzie przez Wi-Fi\nw tej samej sieci co PC"
+            }
+            is Wake.Result.Failed -> {
+                powerView.status = "Nie udało się wysłać sygnału"
+                powerView.hint = r.message
+            }
+        }
+    }
+
+    /** With the PC off and the phone on battery, let the screen sleep: a lit button would drain it. */
+    private fun updateKeepScreenOn() {
+        val keep = !pcOff || (battery?.plugged ?: 0) != 0
+        if (keep) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        else window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
     }
 
     /** Latest real value (raw / scale) by metric key; phone.* keys come from the phone itself. */
@@ -469,6 +606,17 @@ class MainActivity : Activity(), AgentClient.Listener {
         runOnUiThread { notifications.showResult(done.ok, done.message) }
     }
 
+    override fun onWake(target: WakeTarget?) {
+        runOnUiThread {
+            // None keeps what an earlier session found: the network may just be down right now.
+            wakeNoAdapter = target == null
+            if (target != null && target != wakeTarget) {
+                wakeTarget = target
+                Wake.save(prefs, target)
+            }
+        }
+    }
+
     private fun applyHello(hello: ServerMsg.Hello) {
         host = hello.host
         metrics = hello.metrics
@@ -526,6 +674,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         phoneBattery.text = "%d%%%s  %.0f°%s".format(b.level, arrow, b.tempC10 / 10.0, if (hot) " !" else "")
         // Monochrome: attention means brighter, not red.
         phoneBattery.setTextColor(if (hot || high) Theme.WHITE else Theme.TEXT_3)
+        updateKeepScreenOn()
     }
 
     private fun readBattery(i: Intent): PhoneBattery {
@@ -580,6 +729,8 @@ class MainActivity : Activity(), AgentClient.Listener {
                 }
                 append("%.1f MB".format((st.fine.fileBytes() + st.coarse.fileBytes()) / 1_048_576.0))
             }
+            append('\n').append("USB do PC: ").append(if (usbHost) "aktywne" else "brak (PC wyłączony?)")
+            append('\n').append("budzenie PC: ").append(Wake.summary(this@MainActivity, wakeTarget, wakeNoAdapter))
         }
         values.text = render()
     }
@@ -613,6 +764,15 @@ class MainActivity : Activity(), AgentClient.Listener {
         const val INTERVAL_MS = 500
         const val PAGE_NOTIFICATIONS = 3
         const val PREF_WINDOW = "chart_window"
+
+        /** `UsbManager.ACTION_USB_STATE` (hidden in the SDK, sticky, sent by the system). */
+        const val USB_STATE = "android.hardware.usb.action.USB_STATE"
+
+        /** USB quiet this long = PC off; re-detecting the phone takes well under a second. */
+        const val PC_OFF_AFTER_MS = 3_000L
+
+        /** After this long without the PC, say it did not start and what to check. */
+        const val WAKE_TIMEOUT_MS = 120_000L
         val TAB_NAMES = listOf("Wykresy", "Deck", "Głośność", "Powiadomienia", "Lista")
         val PHONE_KEYS = arrayOf("phone.battery", "phone.temp")
 

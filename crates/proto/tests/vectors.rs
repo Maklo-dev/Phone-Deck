@@ -11,8 +11,8 @@
 
 use deck_proto::{
     read_msg, write_msg, ActionDesc, ActionKind, AudioApp, AudioState, BatteryInfo, ClientMsg, MediaInfo, MetricDesc,
-    NotificationAction, NotificationActionKind, NotificationInfo, NotificationsState, ServerMsg, Unit, MASTER_VOLUME,
-    PROTOCOL_VERSION,
+    NotificationAction, NotificationActionKind, NotificationInfo, NotificationsState, ServerMsg, Unit, WakeTarget,
+    MASTER_VOLUME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -131,6 +131,29 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             "server_notification_action_done",
             enc(&ServerMsg::NotificationActionDone { id: 7, ok: true, message: "skopiowano kod 123456".into() }),
         ),
+        (
+            "server_wake",
+            enc(&ServerMsg::Wake(Some(WakeTarget {
+                adapter: "Intel(R) Ethernet Controller (3) I225-V".into(),
+                mac: [0x02, 0x00, 0x5e, 0xab, 0xcd, 0xef],
+                ipv4: [192, 168, 0, 42],
+                prefix: 24,
+                wired: true,
+                armed: Some(false),
+            }))),
+        ),
+        (
+            "server_wake_unknown_armed",
+            enc(&ServerMsg::Wake(Some(WakeTarget {
+                adapter: "Karta sieciowa Wi-Fi ż".into(),
+                mac: [0xff, 0xff, 0xff, 0xff, 0xff, 0xfe],
+                ipv4: [10, 1, 255, 254],
+                prefix: 16,
+                wired: false,
+                armed: None,
+            }))),
+        ),
+        ("server_wake_none", enc(&ServerMsg::Wake(None))),
         ("client_notification_action", enc(&ClientMsg::NotificationAction { id: 4_000_000_001, index: 1 })),
         ("client_clear_notifications", enc(&ClientMsg::ClearNotifications)),
         (

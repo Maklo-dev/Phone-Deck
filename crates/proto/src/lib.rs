@@ -70,6 +70,25 @@ pub enum ServerMsg {
     /// Result of a `NotificationAction`; `message` says what happened ("skopiowano…")
     /// or why it failed.
     NotificationActionDone { id: u32, ok: bool, message: String },
+    /// Where to send a Wake-on-LAN packet once this PC is off, sent after `Hello`.
+    /// The phone remembers it; `None` means the PC has no adapter that could wake it.
+    Wake(Option<WakeTarget>),
+}
+
+/// The network adapter that can wake the PC (onboard or PCIe, never USB or virtual).
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct WakeTarget {
+    /// Its name in Windows, e.g. "Intel(R) Ethernet Controller (3) I225-V".
+    pub adapter: String,
+    pub mac: [u8; 6],
+    /// Its IPv4 address and prefix length: the phone sends to this subnet's broadcast.
+    pub ipv4: [u8; 4],
+    pub prefix: u8,
+    /// Ethernet. Wi-Fi adapters can rarely wake a PC that is off.
+    pub wired: bool,
+    /// Windows lets this adapter wake the PC (Device Manager, Power Management).
+    /// `None` when the agent could not tell.
+    pub armed: Option<bool>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

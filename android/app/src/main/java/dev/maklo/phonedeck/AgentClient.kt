@@ -23,6 +23,7 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         fun onAudio(state: AudioState)
         fun onNotifications(state: NotificationsState)
         fun onNotificationActionDone(done: ServerMsg.NotificationActionDone)
+        fun onWake(target: WakeTarget?)
     }
 
     private class VersionMismatch(val agent: Int) : Exception("agent protocol v$agent")
@@ -105,6 +106,7 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.Audio -> listener.onAudio(msg.state)
                             is ServerMsg.Notifications -> listener.onNotifications(msg.state)
                             is ServerMsg.NotificationActionDone -> listener.onNotificationActionDone(msg)
+                            is ServerMsg.Wake -> listener.onWake(msg.target)
                             is ServerMsg.Unknown -> {}
                         }
                     }

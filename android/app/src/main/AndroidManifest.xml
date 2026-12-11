@@ -3,6 +3,8 @@
 
     <!-- Needed even for 127.0.0.1: the agent is reached through `adb reverse`. -->
     <uses-permission android:name="android.permission.INTERNET" />
+    <!-- Wake-on-LAN: find the Wi-Fi network to send the magic packet through. -->
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
     <application
         android:allowBackup="false"

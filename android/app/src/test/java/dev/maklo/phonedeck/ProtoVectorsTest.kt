@@ -93,6 +93,38 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun wake() {
+        assertEquals(
+            ServerMsg.Wake(
+                WakeTarget(
+                    adapter = "Intel(R) Ethernet Controller (3) I225-V",
+                    mac = 0x02005EABCDEFL,
+                    ipv4 = (192 shl 24) or (168 shl 16) or (0 shl 8) or 42,
+                    prefix = 24,
+                    wired = true,
+                    armed = false,
+                ),
+            ),
+            decode("server_wake"),
+        )
+        // All-ones bytes: the raw bytes must not be sign-extended.
+        assertEquals(
+            ServerMsg.Wake(
+                WakeTarget(
+                    adapter = "Karta sieciowa Wi-Fi ż",
+                    mac = 0xFFFFFFFFFFFEL,
+                    ipv4 = (10 shl 24) or (1 shl 16) or (255 shl 8) or 254,
+                    prefix = 16,
+                    wired = false,
+                    armed = null,
+                ),
+            ),
+            decode("server_wake_unknown_armed"),
+        )
+        assertEquals(ServerMsg.Wake(null), decode("server_wake_none"))
+    }
+
+    @Test
     fun audio() {
         assertEquals(
             ServerMsg.Audio(

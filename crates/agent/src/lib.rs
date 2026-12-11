@@ -16,6 +16,7 @@ mod media;
 mod notify;
 mod sensors;
 mod tray;
+mod wake;
 
 use deck_proto::{read_msg, write_msg, BatteryInfo, ClientMsg, ServerMsg, DEFAULT_PORT, PROTOCOL_VERSION};
 use sensors::{Catalog, Sensors};
@@ -36,6 +37,7 @@ usage: deck-agent [options]
   --no-eco          no EcoQoS / low priority
   --audio           print the volume mixer and exit
   --media           print what is playing and exit
+  --wake            print the network adapter the phone wakes this PC through and exit
   --test-notification  show a Windows notification with a sample code and link
                     (installed deck-agentw.exe only: it needs package identity)
   --install         copy deck-agentw.exe to %LOCALAPPDATA%\\PhoneDeck, start it with Windows
@@ -54,6 +56,7 @@ enum Command {
     Run,
     Audio,
     Media,
+    Wake,
     TestNotification,
     Install,
     Uninstall,
@@ -74,6 +77,7 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--audio" => cmd = Command::Audio,
             "--test-notification" => cmd = Command::TestNotification,
             "--media" => cmd = Command::Media,
+            "--wake" => cmd = Command::Wake,
             "--install" => cmd = Command::Install,
             "--uninstall" => cmd = Command::Uninstall,
             "--bench" => {
@@ -123,6 +127,22 @@ pub fn run() -> i32 {
         Command::Media => {
             println!("{}", media::describe_now());
             return 0;
+        }
+        Command::Wake => {
+            let t = Instant::now();
+            let target = wake::target();
+            let took = t.elapsed().as_secs_f64() * 1e3;
+            return match target {
+                Some(w) => {
+                    println!("the phone wakes this PC through: {}", wake::describe(&w));
+                    println!("(looked up in {took:.0} ms)");
+                    0
+                }
+                None => {
+                    println!("no adapter that could wake this PC: needs an onboard or PCIe network adapter with an IPv4 gateway");
+                    1
+                }
+            };
         }
         Command::TestNotification => {
             logging::init();
@@ -422,6 +442,18 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     write_msg(&mut *out.lock().unwrap(), &hello, &mut buf)?;
     let buttons = ServerMsg::Actions(deck.iter().map(|a| a.desc.clone()).collect());
     write_msg(&mut *out.lock().unwrap(), &buttons, &mut buf)?;
+    // Where to send Wake-on-LAN once this PC is off: the phone keeps it for then.
+    // On its own thread: asking Windows whether the adapter may wake the PC takes ~0.25 s.
+    let wake_out = out.clone();
+    let _ = thread::Builder::new().name("wake-target".into()).spawn(move || {
+        let target = wake::target();
+        match &target {
+            Some(t) => log!("wake-on-lan: {}", wake::describe(t)),
+            None => log!("wake-on-lan: no onboard or PCIe network adapter with an IPv4 gateway"),
+        }
+        // A session that already ended just fails this write.
+        let _ = write_msg(&mut *wake_out.lock().unwrap(), &ServerMsg::Wake(target), &mut Vec::new());
+    });
     // Now playing and notifications: event-driven, live exactly as long as this connection.
     let _media = media::watch(out.clone());
     let _notifications = notify::watch(out.clone());
