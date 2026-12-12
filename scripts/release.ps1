@@ -97,8 +97,10 @@ Remove-Item "$apk.idsig" -ErrorAction SilentlyContinue
 & $apksigner verify --print-certs $apk; Check 'apksigner verify'
 
 Step 'checksums'
-Get-ChildItem $dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
+$sums = Get-ChildItem $dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | ForEach-Object {
     '{0}  {1}' -f (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower(), $_.Name
-} | Set-Content (Join-Path $dist 'SHA256SUMS.txt') -Encoding ascii
+}
+# LF line endings: `sha256sum -c` (Linux, macOS, Git Bash) would read a CR as part of the file name.
+[IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"))
 Get-ChildItem $dist | ForEach-Object { Write-Host ('{0,10}  {1}' -f $_.Length, $_.Name) }
 Write-Host "Done. Publish with: gh release create v$version dist\* --title `"Phone Deck $version`""
