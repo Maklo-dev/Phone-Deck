@@ -10,3 +10,9 @@ android/app/build/
 android/local.properties
 *.apk
 /target-dbg
+
+# Releases (scripts/release.ps1) and signing keys: never in the repository
+/dist
+*.jks
+*.keystore
+keystore.properties

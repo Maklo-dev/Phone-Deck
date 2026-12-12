@@ -138,6 +138,30 @@ prints the cost of each sensor in CPU cycles actually executed.
 The most expensive sensor left is network (`GetIfEntry2`, ~0.2 M cycles per adapter): Windows
 has no cheaper public API for interface counters.
 
+## Releases
+
+Each [release](https://github.com/Maklo-dev/Phone-Deck/releases) has the phone app
+(`PhoneDeck-<version>.apk`), the Windows agent (`PhoneDeck-agent-<version>-windows-x64.zip`) and
+`SHA256SUMS.txt`. How to install them: [packaging/INSTALL.md](packaging/INSTALL.md). Use the app and
+the agent of the same release.
+
+Making one: bump `version` in the root `Cargo.toml` (the APK takes the same version and derives
+its `versionCode` from it), then:
+
+```powershell
+$env:JAVA_HOME = "C:\path\to\jdk-17"
+.\scripts\release.ps1 -Keystore "$env:USERPROFILE\.android\phonedeck-release.jks"
+gh release create v0.1.0 dist\* --title "Phone Deck 0.1.0" --notes-file <notes>
+```
+
+The script runs both test suites, builds the agent and the release APK (R8), zips the agent with
+the install notes and the packaging scripts, aligns and signs the APK, and writes the checksums,
+all into `dist\`. `apksigner` asks for the keystore password itself (unattended builds may set
+`PHONEDECK_KS_PASS`): it is never stored in the build, the script or the repository, and keystores
+are git-ignored. Keep the keystore and its
+password safe: an update must be signed with the same key, or phones have to uninstall the app
+(and lose its history and settings) to install it.
+
 ## Build & run
 
 ```powershell

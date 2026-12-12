@@ -5,6 +5,12 @@ plugins {
     id("org.jetbrains.kotlin.android")
 }
 
+// One version for the phone app and the agent: the workspace's, in the root Cargo.toml.
+val appVersion: String = Regex("""(?m)^version\s*=\s*"(\d+\.\d+\.\d+)"""")
+    .find(rootDir.resolve("../Cargo.toml").readText())?.groupValues?.get(1)
+    ?: error("no x.y.z version in Cargo.toml")
+val appVersionCode: Int = appVersion.split('.').map(String::toInt).let { (a, b, c) -> a * 10_000 + b * 100 + c }
+
 android {
     namespace = "dev.maklo.phonedeck"
     compileSdk = 35
@@ -13,11 +19,13 @@ android {
         applicationId = "dev.maklo.phonedeck"
         minSdk = 21 // old phones are the whole point
         targetSdk = 35
-        versionCode = 1
-        versionName = "0.1"
+        versionCode = appVersionCode
+        versionName = appVersion
     }
 
     buildTypes {
+        // Built unsigned: scripts/release.ps1 signs it with apksigner, which asks for the
+        // keystore password itself, so it is never stored in the build or the repository.
         release {
             isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
