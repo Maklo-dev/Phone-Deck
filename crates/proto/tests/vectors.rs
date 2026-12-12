@@ -62,10 +62,11 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         (
             "server_actions",
             enc(&ServerMsg::Actions(vec![
-                ActionDesc { id: 0, label: "⏯ Play/Pauza".into(), kind: ActionKind::Media },
-                ActionDesc { id: 1, label: "🔊 Głośniej".into(), kind: ActionKind::Volume },
-                ActionDesc { id: 2, label: "Menedżer zadań".into(), kind: ActionKind::Hotkey },
-                ActionDesc { id: 300, label: "Kalkulator".into(), kind: ActionKind::Launch },
+                ActionDesc { id: 0, label: "⏯ Play/Pauza".into(), kind: ActionKind::Media, confirm: false },
+                ActionDesc { id: 1, label: "🔊 Głośniej".into(), kind: ActionKind::Volume, confirm: false },
+                ActionDesc { id: 2, label: "Menedżer zadań".into(), kind: ActionKind::Hotkey, confirm: false },
+                ActionDesc { id: 300, label: "Kalkulator".into(), kind: ActionKind::Launch, confirm: true },
+                ActionDesc { id: 301, label: "Wyłącz".into(), kind: ActionKind::Power, confirm: true },
             ])),
         ),
         ("server_action_done_ok", enc(&ServerMsg::ActionDone { id: 2, ok: true, error: String::new() })),

@@ -35,6 +35,7 @@ usage: deck-agent [options]
   --no-adb          do not watch adb / set up `adb reverse`
   --no-tray         no tray icon
   --no-eco          no EcoQoS / low priority
+  --power-dry-run   power buttons (lock, sleep, restart, shut down) only log what they would do
   --audio           print the volume mixer and exit
   --media           print what is playing and exit
   --wake            print the network adapter the phone wakes this PC through and exit
@@ -50,6 +51,7 @@ pub struct Options {
     pub no_adb: bool,
     pub no_tray: bool,
     pub no_eco: bool,
+    pub power_dry_run: bool,
 }
 
 enum Command {
@@ -64,7 +66,8 @@ enum Command {
 }
 
 fn parse_args() -> Result<(Command, Options), String> {
-    let mut opts = Options { port: DEFAULT_PORT, adb: None, no_adb: false, no_tray: false, no_eco: false };
+    let mut opts =
+        Options { port: DEFAULT_PORT, adb: None, no_adb: false, no_tray: false, no_eco: false, power_dry_run: false };
     let mut cmd = Command::Run;
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -74,6 +77,7 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--no-adb" => opts.no_adb = true,
             "--no-tray" => opts.no_tray = true,
             "--no-eco" => opts.no_eco = true,
+            "--power-dry-run" => opts.power_dry_run = true,
             "--audio" => cmd = Command::Audio,
             "--test-notification" => cmd = Command::TestNotification,
             "--media" => cmd = Command::Media,
@@ -173,6 +177,10 @@ pub fn run() -> i32 {
     notify::check_at_startup();
     if !opts.no_eco {
         eco::enable();
+    }
+    if opts.power_dry_run {
+        actions::set_power_dry_run(true);
+        log!("power buttons: dry run, they only log what they would do");
     }
 
     // Loopback only: the phone reaches it through `adb reverse`. The port also
@@ -299,6 +307,26 @@ fn invoke(deck: &Arc<Vec<actions::Action>>, id: u16, out: &Arc<Mutex<TcpStream>>
         return;
     };
     let out = out.clone();
+    if let actions::Do::Power(p) = &action.run {
+        let p = *p;
+        // Sleep, restart and shutdown take this connection down: answer first, then act.
+        let _ = thread::Builder::new().name("power".into()).spawn(move || {
+            let label = &action.desc.label;
+            if let Err(e) = actions::power_prepare(p) {
+                log!("button '{label}' failed: {e}");
+                reply(&out, id, Err(e));
+                return;
+            }
+            reply(&out, id, Ok(()));
+            log!("button '{label}': {p:?} now, as asked from the phone");
+            thread::sleep(Duration::from_millis(500)); // let the answer reach the phone
+            if let Err(e) = actions::power(p) {
+                log!("button '{label}' failed: {e}");
+                reply(&out, id, Err(e));
+            }
+        });
+        return;
+    }
     let is_launch = matches!(action.run, actions::Do::Launch { .. });
     let work = move || {
         let result = actions::run(&action);

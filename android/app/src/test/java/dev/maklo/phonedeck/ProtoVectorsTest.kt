@@ -65,10 +65,11 @@ class ProtoVectorsTest {
         val a = decode("server_actions") as ServerMsg.Actions
         assertEquals(
             listOf(
-                ActionDesc(0, "⏯ Play/Pauza", ActionKind.Media),
-                ActionDesc(1, "🔊 Głośniej", ActionKind.Volume),
-                ActionDesc(2, "Menedżer zadań", ActionKind.Hotkey),
-                ActionDesc(300, "Kalkulator", ActionKind.Launch),
+                ActionDesc(0, "⏯ Play/Pauza", ActionKind.Media, confirm = false),
+                ActionDesc(1, "🔊 Głośniej", ActionKind.Volume, confirm = false),
+                ActionDesc(2, "Menedżer zadań", ActionKind.Hotkey, confirm = false),
+                ActionDesc(300, "Kalkulator", ActionKind.Launch, confirm = true),
+                ActionDesc(301, "Wyłącz", ActionKind.Power, confirm = true),
             ),
             a.actions,
         )

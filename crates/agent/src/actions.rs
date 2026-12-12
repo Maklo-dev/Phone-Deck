@@ -7,10 +7,22 @@
 use deck_proto::{ActionDesc, ActionKind};
 use serde::Deserialize;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use windows::core::{w, HSTRING, PCWSTR};
+use windows::Win32::Foundation::{CloseHandle, GetLastError, ERROR_NOT_ALL_ASSIGNED, HANDLE, LUID};
+use windows::Win32::Security::{
+    AdjustTokenPrivileges, LookupPrivilegeValueW, LUID_AND_ATTRIBUTES, SE_PRIVILEGE_ENABLED, SE_SHUTDOWN_NAME,
+    TOKEN_ADJUST_PRIVILEGES, TOKEN_PRIVILEGES, TOKEN_QUERY,
+};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
+use windows::Win32::System::Power::SetSuspendState;
+use windows::Win32::System::Shutdown::{
+    ExitWindowsEx, LockWorkStation, EWX_FORCEIFHUNG, EWX_POWEROFF, EWX_REBOOT, SHTDN_REASON_FLAG_PLANNED,
+    SHTDN_REASON_MAJOR_OTHER, SHTDN_REASON_MINOR_OTHER,
+};
+use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
     VIRTUAL_KEY,
@@ -24,6 +36,23 @@ pub enum Do {
     Keys(Vec<u16>),
     /// Opened like a double-click or Win+R: program, file, folder or URL.
     Launch { target: String, args: String },
+    /// Lock, sleep, restart or shut down the PC (built-in only).
+    Power(Power),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Power {
+    Lock,
+    Sleep,
+    Restart,
+    Shutdown,
+}
+
+/// `--power-dry-run`: power buttons only log what they would do (for testing from the phone).
+static POWER_DRY_RUN: AtomicBool = AtomicBool::new(false);
+
+pub fn set_power_dry_run(on: bool) {
+    POWER_DRY_RUN.store(on, Ordering::Relaxed);
 }
 
 #[derive(Clone)]
@@ -33,12 +62,16 @@ pub struct Action {
 }
 
 const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the phone (or restart the agent).
-# Only the actions below (plus built-in media and volume) can be triggered from the phone.
+# Only the actions below (plus built-in media, volume and power) can be triggered from the phone.
 #
 # hotkey: keys joined with "+": ctrl, shift, alt, win, a-z, 0-9, f1-f24, esc, enter, tab, space,
 #         backspace, del, ins, home, end, pgup, pgdn, up, down, left, right, prtsc,
 #         mute, volup, voldown, playpause, next, prev, stop
 # launch: program, file, folder or URL, opened like a double-click; args: optional
+# confirm = true: the phone asks for a second tap before pressing it
+#
+# Built-in power buttons (lock, sleep, restart, shut down); to hide them, uncomment:
+# power_buttons = false
 
 [[button]]
 label = "Menedżer zadań"
@@ -59,8 +92,14 @@ launch = "shell:Downloads"
 
 #[derive(Deserialize)]
 struct DeckFile {
+    #[serde(default = "yes")]
+    power_buttons: bool,
     #[serde(default)]
     button: Vec<ButtonCfg>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Deserialize)]
@@ -70,6 +109,8 @@ struct ButtonCfg {
     launch: Option<String>,
     #[serde(default)]
     args: String,
+    #[serde(default)]
+    confirm: bool,
 }
 
 pub fn deck_path() -> Option<PathBuf> {
@@ -81,19 +122,50 @@ pub fn deck_path() -> Option<PathBuf> {
 /// and the bad entries skipped; the built-ins always work.
 pub fn load() -> Vec<Action> {
     let mut list = Vec::new();
-    let mut add = |label: &str, kind: ActionKind, run: Do| {
+    let mut add = |label: &str, kind: ActionKind, confirm: bool, run: Do| {
         let id = list.len() as u16;
-        list.push(Action { desc: ActionDesc { id, label: label.into(), kind }, run });
+        list.push(Action { desc: ActionDesc { id, label: label.into(), kind, confirm }, run });
     };
-    add("⏮ Poprzedni", ActionKind::Media, Do::Keys(vec![VK_MEDIA_PREV]));
-    add("⏯ Play/Pauza", ActionKind::Media, Do::Keys(vec![VK_MEDIA_PLAY_PAUSE]));
-    add("⏭ Następny", ActionKind::Media, Do::Keys(vec![VK_MEDIA_NEXT]));
-    add("⏹ Stop", ActionKind::Media, Do::Keys(vec![VK_MEDIA_STOP]));
-    add("🔉 Ciszej", ActionKind::Volume, Do::Keys(vec![VK_VOLUME_DOWN]));
-    add("🔊 Głośniej", ActionKind::Volume, Do::Keys(vec![VK_VOLUME_UP]));
-    add("🔇 Wycisz", ActionKind::Volume, Do::Keys(vec![VK_VOLUME_MUTE]));
+    add("⏮ Poprzedni", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PREV]));
+    add("⏯ Play/Pauza", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PLAY_PAUSE]));
+    add("⏭ Następny", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_NEXT]));
+    add("⏹ Stop", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_STOP]));
+    add("🔉 Ciszej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_DOWN]));
+    add("🔊 Głośniej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_UP]));
+    add("🔇 Wycisz", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_MUTE]));
 
-    let Some(path) = deck_path() else { return list };
+    let file = read_deck_file();
+    if let Some(f) = &file {
+        for b in &f.button {
+            match (&b.hotkey, &b.launch) {
+                (Some(h), None) => match parse_hotkey(h) {
+                    Ok(keys) => add(&b.label, ActionKind::Hotkey, b.confirm, Do::Keys(keys)),
+                    Err(e) => log!("deck: button '{}': {e}", b.label),
+                },
+                (None, Some(target)) => add(
+                    &b.label,
+                    ActionKind::Launch,
+                    b.confirm,
+                    Do::Launch { target: target.clone(), args: b.args.clone() },
+                ),
+                _ => log!("deck: button '{}' needs exactly one of `hotkey` or `launch`", b.label),
+            }
+        }
+    }
+    // Last, so ids of the other buttons do not move when they are hidden. Locking is
+    // harmless and quick to undo; the rest end what is running, so the phone asks first.
+    if file.as_ref().is_none_or(|f| f.power_buttons) {
+        add("Zablokuj", ActionKind::Power, false, Do::Power(Power::Lock));
+        add("Uśpij", ActionKind::Power, true, Do::Power(Power::Sleep));
+        add("Uruchom ponownie", ActionKind::Power, true, Do::Power(Power::Restart));
+        add("Wyłącz", ActionKind::Power, true, Do::Power(Power::Shutdown));
+    }
+    list
+}
+
+/// deck.toml, created with examples if missing. None (logged) when unreadable or invalid.
+fn read_deck_file() -> Option<DeckFile> {
+    let path = deck_path()?;
     if !path.exists() {
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
@@ -106,34 +178,89 @@ pub fn load() -> Vec<Action> {
         Ok(t) => t,
         Err(e) => {
             log!("deck: cannot read {}: {e}", path.display());
-            return list;
+            return None;
         }
     };
-    let file: DeckFile = match toml::from_str(&text) {
-        Ok(f) => f,
+    match toml::from_str(&text) {
+        Ok(f) => Some(f),
         Err(e) => {
             log!("deck: {} is not valid TOML, only built-in buttons are shown: {e}", path.display());
-            return list;
-        }
-    };
-    for b in file.button {
-        match (b.hotkey, b.launch) {
-            (Some(h), None) => match parse_hotkey(&h) {
-                Ok(keys) => add(&b.label, ActionKind::Hotkey, Do::Keys(keys)),
-                Err(e) => log!("deck: button '{}': {e}", b.label),
-            },
-            (None, Some(target)) => add(&b.label, ActionKind::Launch, Do::Launch { target, args: b.args }),
-            _ => log!("deck: button '{}' needs exactly one of `hotkey` or `launch`", b.label),
+            None
         }
     }
-    list
 }
 
-/// Runs an action. Launch may take a moment, so call it off the reader thread.
+/// Runs a key or launch action. Launch may take a moment, so call it off the
+/// reader thread. Power actions go through [`power_prepare`] and [`power`].
 pub fn run(a: &Action) -> Result<(), String> {
     match &a.run {
         Do::Keys(keys) => send_keys(keys),
         Do::Launch { target, args } => launch(target, args),
+        Do::Power(p) => power(*p),
+    }
+}
+
+/// Checks that `p` can be done (sleep, restart and shutdown need SeShutdownPrivilege)
+/// before the phone is told it worked: once the PC goes down, nothing more gets sent.
+/// Runs in a dry run too: enabling the privilege does nothing by itself.
+pub fn power_prepare(p: Power) -> Result<(), String> {
+    if p == Power::Lock {
+        return Ok(());
+    }
+    enable_shutdown_privilege()
+}
+
+/// Does it. Sleep returns only after the PC wakes up again; restart and shutdown
+/// return at once while Windows closes the apps (ones with unsaved work can still
+/// stop it, apps that hang are closed).
+pub fn power(p: Power) -> Result<(), String> {
+    if POWER_DRY_RUN.load(Ordering::Relaxed) {
+        log!("power: {p:?} (--power-dry-run: not done)");
+        return Ok(());
+    }
+    let reason = SHTDN_REASON_MAJOR_OTHER | SHTDN_REASON_MINOR_OTHER | SHTDN_REASON_FLAG_PLANNED;
+    unsafe {
+        match p {
+            Power::Lock => LockWorkStation().map_err(|e| format!("nie można zablokować: {e}")),
+            Power::Sleep => {
+                // Wake events stay enabled, or Wake-on-LAN from the phone could not wake it.
+                if SetSuspendState(false, false, false) {
+                    Ok(())
+                } else {
+                    Err(format!("nie można uśpić: {:?}", GetLastError()))
+                }
+            }
+            Power::Restart => ExitWindowsEx(EWX_REBOOT | EWX_FORCEIFHUNG, reason)
+                .map_err(|e| format!("nie można uruchomić ponownie: {e}")),
+            Power::Shutdown => ExitWindowsEx(EWX_POWEROFF | EWX_FORCEIFHUNG, reason)
+                .map_err(|e| format!("nie można wyłączyć: {e}")),
+        }
+    }
+}
+
+/// Every interactive user holds SeShutdownPrivilege, but processes start with it disabled.
+fn enable_shutdown_privilege() -> Result<(), String> {
+    unsafe {
+        let mut token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ADJUST_PRIVILEGES | TOKEN_QUERY, &mut token)
+            .map_err(|e| format!("brak dostępu do uprawnień: {e}"))?;
+        let mut luid = LUID::default();
+        let mut result = LookupPrivilegeValueW(PCWSTR::null(), SE_SHUTDOWN_NAME, &mut luid)
+            .map_err(|e| format!("brak uprawnienia do wyłączania: {e}"));
+        if result.is_ok() {
+            let tp = TOKEN_PRIVILEGES {
+                PrivilegeCount: 1,
+                Privileges: [LUID_AND_ATTRIBUTES { Luid: luid, Attributes: SE_PRIVILEGE_ENABLED }],
+            };
+            result = AdjustTokenPrivileges(token, false, Some(&tp), 0, None, None)
+                .map_err(|e| format!("nie można włączyć uprawnienia do wyłączania: {e}"));
+            // It "succeeds" without the privilege too: only the last error tells.
+            if result.is_ok() && GetLastError() == ERROR_NOT_ALL_ASSIGNED {
+                result = Err("to konto nie może wyłączać tego komputera".into());
+            }
+        }
+        let _ = CloseHandle(token);
+        result
     }
 }
 
@@ -307,10 +434,22 @@ mod tests {
     fn default_deck_is_valid() {
         let file: DeckFile = toml::from_str(DEFAULT_DECK).unwrap();
         assert_eq!(file.button.len(), 4);
+        assert!(file.power_buttons, "power buttons are on unless deck.toml says otherwise");
         for b in file.button {
+            assert!(!b.confirm);
             if let Some(h) = b.hotkey {
                 parse_hotkey(&h).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn deck_options_parse() {
+        let file: DeckFile = toml::from_str(
+            "power_buttons = false\n[[button]]\nlabel = \"Zamknij grę\"\nlaunch = \"taskkill\"\nconfirm = true\n",
+        )
+        .unwrap();
+        assert!(!file.power_buttons);
+        assert!(file.button[0].confirm);
     }
 }

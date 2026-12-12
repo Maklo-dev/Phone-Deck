@@ -12,7 +12,7 @@ object Proto {
     const val PORT = 47800
 
     /** Must equal `PROTOCOL_VERSION` in crates/proto; an agent with another one is refused. */
-    const val VERSION = 2
+    const val VERSION = 3
     const val MAX_FRAME = 1 shl 20
 
     /** ClientMsg::Subscribe { interval_ms } */
@@ -57,7 +57,9 @@ object Proto {
                 ServerMsg.Frame(tMs, ids, values)
             }
             2 -> ServerMsg.Actions(
-                List(r.int()) { ActionDesc(id = r.int(), label = r.string(), kind = ActionKind.entries[r.int()]) },
+                List(r.int()) {
+                    ActionDesc(id = r.int(), label = r.string(), kind = ActionKind.entries[r.int()], confirm = r.bool())
+                },
             )
             3 -> ServerMsg.ActionDone(id = r.int(), ok = r.bool(), error = r.string())
             4 -> ServerMsg.Media(
@@ -278,9 +280,10 @@ data class WakeTarget(
 )
 
 /** Order must match `ActionKind` in crates/proto: the variant index is on the wire. */
-enum class ActionKind { Media, Volume, Hotkey, Launch }
+enum class ActionKind { Media, Volume, Hotkey, Launch, Power }
 
-data class ActionDesc(val id: Int, val label: String, val kind: ActionKind)
+/** [confirm]: ask for a second tap before sending (sleep, restart, shutdown). */
+data class ActionDesc(val id: Int, val label: String, val kind: ActionKind, val confirm: Boolean = false)
 
 /** Mirrors `MediaInfo`; while `playing` the phone advances `positionMs` itself. */
 data class MediaInfo(

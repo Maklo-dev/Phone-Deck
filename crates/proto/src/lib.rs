@@ -7,9 +7,10 @@
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
-/// Bumped on every change that is not purely additive (2: actions on notifications).
-/// The phone refuses an agent with a different version instead of misreading it.
-pub const PROTOCOL_VERSION: u16 = 2;
+/// Bumped on every change that is not purely additive (2: actions on notifications,
+/// 3: power buttons and confirmation on deck buttons). The phone refuses an agent
+/// with a different version instead of misreading it.
+pub const PROTOCOL_VERSION: u16 = 3;
 pub const DEFAULT_PORT: u16 = 47800;
 const MAX_FRAME: usize = 1 << 20;
 
@@ -173,6 +174,8 @@ pub struct ActionDesc {
     pub id: u16,
     pub label: String,
     pub kind: ActionKind,
+    /// The phone asks for a second tap before sending it (sleep, restart, shutdown).
+    pub confirm: bool,
 }
 
 /// What a button does, so the phone can group and colour it.
@@ -182,6 +185,8 @@ pub enum ActionKind {
     Volume,
     Hotkey,
     Launch,
+    /// Lock, sleep, restart or shut down the PC: shown apart from the other buttons.
+    Power,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]

@@ -20,6 +20,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] PC off: the phone shows only a power button that wakes the PC (Wake-on-LAN over Wi-Fi)
 - [ ] Android app UI: configurable tiles and layouts
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
+- [x] Power buttons: lock, sleep, restart and shut down the PC from the phone, with a confirming tap
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
 - [x] Windows notifications on the phone (needs package identity: [packaging/](packaging/README.md))
 - [x] Notification actions: open the app on the PC, copy a one-time code or the text to the PC
@@ -43,8 +44,9 @@ Framing is `u32 LE length + postcard body`.
 3. Agent streams `Frame { t_ms, changes: [(id, raw)] }` holding only the values that changed.
 4. `Pause` stops sampling entirely (phone screen off); `Subscribe` resumes.
 5. Phone sends `Battery(BatteryInfo)` after `Hello` and on every Android battery change.
-6. Agent sends `Actions([ActionDesc])` after `Hello`; phone sends `Invoke { id }`, agent answers
-   `ActionDone { id, ok, error }`.
+6. Agent sends `Actions([ActionDesc])` after `Hello` (`id, label, kind, confirm`: the kind groups the
+   buttons, `Power` ones in a row of their own; `confirm` asks for a second tap); phone sends
+   `Invoke { id }`, agent answers `ActionDone { id, ok, error }`.
 7. Agent sends `Media(Option<MediaInfo>)` on connect and on every change of what is playing.
 8. Phone sends `GetAudio` (only while its mixer page is open), `SetVolume { pid, volume }`,
    `SetMute { pid, muted }`; agent answers each with `Audio(AudioState)`. `pid = u32::MAX` is the
@@ -57,9 +59,9 @@ Framing is `u32 LE length + postcard body`.
    (name, MAC, IPv4 address and prefix, wired, whether Windows lets it wake the PC). The phone keeps
    it for when the PC is off. Added without a version bump: older peers skip it.
 
-`Hello` carries `PROTOCOL_VERSION` (now 2). It is bumped on every change that is not purely
-additive, and the phone refuses an agent with another version ("zaktualizuj agenta lub apkę")
-instead of misreading its messages.
+`Hello` carries `PROTOCOL_VERSION` (now 3: the `Power` kind and `confirm` changed `ActionDesc`). It
+is bumped on every change that is not purely additive, and the phone refuses an agent with another
+version ("zaktualizuj agenta lub apkę") instead of misreading its messages.
 
 Both ends skip a whole frame they cannot decode instead of dropping the connection, so a newer
 app or agent with extra messages still works with an older peer.
@@ -140,7 +142,7 @@ cargo build --release
 .\target\release\deck-probe.exe 500 10   # interval_ms, seconds, [--quiet] [--port N]
 ```
 
-Agent options: `--port N`, `--adb PATH`, `--no-adb`, `--no-tray`, `--no-eco`, `--install`, `--uninstall`.
+Agent options: `--port N`, `--adb PATH`, `--no-adb`, `--no-tray`, `--no-eco`, `--power-dry-run`, `--install`, `--uninstall`.
 Only one agent runs at a time: a second copy cannot bind the port and exits.
 
 ### Install (autostart)
@@ -184,10 +186,16 @@ or commands (a remote Win+R would be remote code execution).
 
 - Built in: previous / play-pause / next / stop, volume down / up / mute (media keys, so every
   player that reacts to keyboard media keys works).
+- Built in, in a dimmer row of their own along the bottom: **Zablokuj, Uśpij, Uruchom ponownie,
+  Wyłącz** (lock, sleep, restart, shut down). All but lock need a second tap: the first turns the
+  button white and asks *NA PEWNO?* for 3 s, and a second tap sooner than 0.4 s counts as a bounce,
+  not a decision.
 - `%LOCALAPPDATA%\PhoneDeck\deck.toml` (created with examples on first connect, re-read on every
   connect):
 
 ```toml
+# power_buttons = false        # hide the power row (top of the file, before any [[button]])
+
 [[button]]
 label = "Menedżer zadań"
 hotkey = "ctrl+shift+esc"      # ctrl/shift/alt/win + a-z, 0-9, f1-f24, esc, enter, arrows, ...
@@ -196,11 +204,20 @@ hotkey = "ctrl+shift+esc"      # ctrl/shift/alt/win + a-z, 0-9, f1-f24, esc, ent
 label = "Kalkulator"
 launch = "calc.exe"            # program, file, folder, shell:Downloads, https://..., steam://...
 args = ""                      # optional
+confirm = true                 # optional: ask for a second tap first
 ```
 
 Hotkeys go through `SendInput`; Windows blocks them for windows running as administrator (UIPI)
 and the phone shows the error. Launches use `ShellExecute` on their own thread. Every press and
 its result is in the agent log.
+
+The power buttons answer the phone first and act half a second later, since sleep and shutdown
+take the connection down with them. Lock is `LockWorkStation`; sleep is `SetSuspendState` with wake
+events left on, so the phone can wake the PC again ([below](#pc-off-one-power-button)); restart and
+shutdown are `ExitWindowsEx`, a full shutdown, where apps with unsaved work can still stop it and
+apps that hang are closed. Sleep, restart and shutdown first enable SeShutdownPrivilege, which
+every interactive user holds but processes start without. To try the buttons from the phone
+without losing the PC, start the agent with `--power-dry-run`: they then only write to the log.
 
 ### Look: monochrome for an always-on OLED
 
