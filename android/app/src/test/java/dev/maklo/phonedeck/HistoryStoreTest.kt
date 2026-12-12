@@ -2,6 +2,8 @@ package dev.maklo.phonedeck
 
 import java.io.File
 import java.io.RandomAccessFile
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.nio.file.Files
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -45,6 +47,31 @@ class HistoryStoreTest {
         val t = Tier(f, 10_000, 6, listOf("a"))
         assertEquals(0 to 0L, t.coverage())
         assertEquals(Tier.HEADER + 6L * 16, f.length())
+    }
+
+    @Test
+    fun newMetricsKeepTheHistoryOfTheOthers() {
+        val f = file()
+        // A file written for metrics a, b, by hand: Windows cannot replace a file that is still mapped.
+        val sig = "PDH1|10000|6|a,b".toByteArray()
+        RandomAccessFile(f, "rw").use { raf ->
+            raf.setLength(Tier.HEADER + 6L * 24)
+            val head = ByteBuffer.allocate(Tier.HEADER).order(ByteOrder.LITTLE_ENDIAN)
+            head.putInt(0, sig.size)
+            sig.forEachIndexed { i, x -> head.put(4 + i, x) }
+            raf.write(head.array())
+            val row = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN)
+            row.putLong(0, 1_000_000L) // bucket 100: slot 100 % 6 = 4
+            row.putFloat(8, 1f).putFloat(12, 2f) // a: avg, peak
+            row.putFloat(16, 3f).putFloat(20, 4f) // b
+            raf.seek(Tier.HEADER + 4L * 24)
+            raf.write(row.array())
+        }
+        val t = Tier(f, 10_000, 6, listOf("b", "c", "a"))
+        assertEquals(listOf(Triple(1_000_000L, 3f, 4f)), rows(t, 0, 1_000_000, 1_010_000))
+        assertTrue("a new metric has no history, not zeros", rows(t, 1, 1_000_000, 1_010_000).single().second.isNaN())
+        assertEquals(listOf(Triple(1_000_000L, 1f, 2f)), rows(t, 2, 1_000_000, 1_010_000))
+        assertEquals(Tier.HEADER + 6L * 32, f.length())
     }
 
     @Test

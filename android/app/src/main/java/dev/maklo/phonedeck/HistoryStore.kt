@@ -50,8 +50,9 @@ class HistoryStore(dir: File, val keys: List<String>) {
  *   killed; charts read straight from the mapping, without copies on the heap.
  * - A row lives at slot `bucket % capacity` and stores its own bucket start, so
  *   a stale row from an earlier lap, a gap or a clock jump is simply skipped.
- * - The header holds the layout (bucket, capacity, keys): if it changes, the
- *   file starts over instead of being misread.
+ * - The header holds the layout (bucket, capacity, keys), so a file is never
+ *   misread. When only the keys change (a new chart tile), the rows are carried
+ *   over by key name; another bucket size or length starts the file over.
  */
 class Tier(file: File, val bucketMs: Long, val capacity: Int, val keys: List<String>) {
     private val cols = keys.size
@@ -69,10 +70,17 @@ class Tier(file: File, val bucketMs: Long, val capacity: Int, val keys: List<Str
         val signature = "PDH1|$bucketMs|$capacity|${keys.joinToString(",")}".toByteArray(Charsets.UTF_8)
         require(signature.size + 4 <= HEADER) { "too many keys for the header" }
         RandomAccessFile(file, "rw").use { raf ->
-            val same = raf.length() == size && readSignature(raf)?.contentEquals(signature) == true
+            val old = readSignature(raf)
+            val same = raf.length() == size && old?.contentEquals(signature) == true
             if (!same) {
-                raf.setLength(0) // a different layout: start over
+                // When only the set of metrics changed, the ones still charted keep their history.
+                val rows = old?.let { carryOver(raf, String(it, Charsets.UTF_8)) }
+                raf.setLength(0) // otherwise: start over
                 zeroFill(raf, size) // a row time of 0 means "empty"
+                if (rows != null) {
+                    raf.seek(HEADER.toLong())
+                    raf.write(rows)
+                }
             }
             // The mapping stays valid after the file is closed.
             val b = raf.channel.map(FileChannel.MapMode.READ_WRITE, 0, size)
@@ -149,6 +157,41 @@ class Tier(file: File, val bucketMs: Long, val capacity: Int, val keys: List<Str
             raf.write(zeros, 0, n)
             left -= n
         }
+    }
+
+    /**
+     * The rows of a file with the same bucket and length but other metrics, laid
+     * out for [keys]: a metric added since reads NaN in them (not 0), a dropped one
+     * is left out. Slots stay where they are, as the bucket size is the same.
+     * Null when there is nothing to keep.
+     */
+    private fun carryOver(raf: RandomAccessFile, signature: String): ByteArray? {
+        val parts = signature.split('|')
+        if (parts.size != 4 || parts[0] != "PDH1") return null
+        if (parts[1].toLongOrNull() != bucketMs || parts[2].toIntOrNull() != capacity) return null
+        val oldKeys = if (parts[3].isEmpty()) emptyList() else parts[3].split(',')
+        val from = IntArray(cols) { oldKeys.indexOf(keys[it]) }
+        if (from.all { it < 0 }) return null
+        val oldRow = 8 + oldKeys.size * 8
+        if (raf.length() != HEADER + capacity.toLong() * oldRow) return null
+        val bytes = ByteArray(capacity * oldRow)
+        raf.seek(HEADER.toLong())
+        raf.readFully(bytes)
+        val src = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        val out = ByteBuffer.allocate(capacity * rowSize).order(ByteOrder.LITTLE_ENDIAN)
+        for (slot in 0 until capacity) {
+            val s = slot * oldRow
+            val time = src.getLong(s)
+            if (time == 0L) continue
+            val d = slot * rowSize
+            out.putLong(d, time)
+            for (c in 0 until cols) {
+                val k = from[c]
+                out.putFloat(d + 8 + c * 8, if (k >= 0) src.getFloat(s + 8 + k * 8) else Float.NaN)
+                out.putFloat(d + 12 + c * 8, if (k >= 0) src.getFloat(s + 12 + k * 8) else Float.NaN)
+            }
+        }
+        return out.array()
     }
 
     private fun readSignature(raf: RandomAccessFile): ByteArray? {

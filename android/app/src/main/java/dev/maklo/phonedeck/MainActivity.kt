@@ -65,7 +65,7 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     /** For each persisted chart key: its index in [historyKeys], or -1 if the PC lacks it. */
     private var persistIndex = IntArray(0)
-    private val persistValues = FloatArray(ChartView.CHART_KEYS.size)
+    private val persistValues = FloatArray(Tiles.CHART_KEYS.size)
 
     // ---- PC off: only a power button (Wake-on-LAN). UI thread only. ----
     private lateinit var powerView: PowerView
@@ -182,7 +182,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         // Long-term history on the phone: memory-mapped, opened once per process. Without
         // it (storage full or broken) the app still works, with the last 20 minutes only.
         store = HistoryStore.instance ?: try {
-            HistoryStore(filesDir, ChartView.CHART_KEYS).also { HistoryStore.instance = it }
+            HistoryStore(filesDir, Tiles.CHART_KEYS).also { HistoryStore.instance = it }
         } catch (e: Exception) {
             storeError = e.message ?: e.javaClass.simpleName
             null
@@ -203,6 +203,9 @@ class MainActivity : Activity(), AgentClient.Listener {
                 styleWindows(i)
                 prefs.edit().putInt(PREF_WINDOW, i).apply()
             }
+            // The user's tiles and their order (hold a finger on the charts to edit).
+            order = prefs.getString(PREF_TILES, null)?.split(',') ?: Tiles.DEFAULT_ORDER
+            onOrderChanged = { prefs.edit().putString(PREF_TILES, it.joinToString(",")).apply() }
             setOnClickListener { cycleWindow() }
         }
         styleWindows(charts.windowIndex)
@@ -375,7 +378,14 @@ class MainActivity : Activity(), AgentClient.Listener {
 
     // ---- pages ----
 
+    /** Back closes the chart editor first. (No predictive back here, so Back still arrives this way.) */
+    @Suppress("OVERRIDE_DEPRECATION")
+    override fun onBackPressed() {
+        if (charts.editing) charts.endEdit() else super.onBackPressed()
+    }
+
     private fun showPage(index: Int) {
+        if (index != 0) charts.endEdit() // leaving the charts closes their editor
         for ((i, p) in pages.withIndex()) p.visibility = if (i == index) View.VISIBLE else View.GONE
         for ((i, t) in tabs.withIndex()) {
             t.setTextColor(if (i == index) Theme.WHITE else Theme.TEXT_3)
@@ -631,7 +641,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             if (i < metrics.size) metrics[i].key else PHONE_KEYS[i - metrics.size]
         }
         historyValues = FloatArray(historyKeys.size)
-        persistIndex = IntArray(ChartView.CHART_KEYS.size) { historyKeys.indexOf(ChartView.CHART_KEYS[it]) }
+        persistIndex = IntArray(Tiles.CHART_KEYS.size) { historyKeys.indexOf(Tiles.CHART_KEYS[it]) }
         frames = 0
         bytes = 0
         lastFrameAt = 0
@@ -768,6 +778,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         const val INTERVAL_MS = 500
         const val PAGE_NOTIFICATIONS = 3
         const val PREF_WINDOW = "chart_window"
+        const val PREF_TILES = "chart_tiles"
 
         /** `UsbManager.ACTION_USB_STATE` (hidden in the SDK, sticky, sent by the system). */
         const val USB_STATE = "android.hardware.usb.action.USB_STATE"

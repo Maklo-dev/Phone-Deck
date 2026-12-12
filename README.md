@@ -18,7 +18,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Chart history saved on the phone: 24 h of 10 s and 30 days of 5 min buckets, chart windows
   from 1 minute to 30 days
 - [x] PC off: the phone shows only a power button that wakes the PC (Wake-on-LAN over Wi-Fi)
-- [ ] Android app UI: configurable tiles and layouts
+- [x] Chart tiles chosen and ordered on the phone (hold a finger on the charts), five new ones
+- [ ] Deck pages: several pages of buttons defined in `deck.toml`
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Power buttons: lock, sleep, restart and shut down the PC from the phone, with a confirming tap
 - [x] Microphone mute button that shows the state live, whether it is changed on the phone or the PC
@@ -34,7 +35,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | `crates/proto` | Wire protocol shared by agent and phone |
 | `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, microphone, Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
-| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`ChartView.kt`), power button and Wake-on-LAN (`PowerView.kt`, `Wake.kt`), text list |
+| `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`Tiles.kt`, `ChartView.kt`), power button and Wake-on-LAN (`PowerView.kt`, `Wake.kt`), text list |
 
 ## Protocol
 
@@ -312,20 +313,23 @@ All history and drawing live on the phone; the agent only streams current values
 
 - **Last 20 minutes, in memory**: `History` keeps the last 2400 samples (500 ms) of every metric,
   keyed by metric name, so it survives reconnects and catalog changes. Missing samples are NaN.
-- **Saved on the phone**: `HistoryStore` writes the 10 charted metrics into two ring files in the
-  app's private storage. They survive app restarts and updates:
+- **Saved on the phone**: `HistoryStore` writes every metric that some tile can chart (15, shown
+  or not, so a tile added later already has its past) into two ring files in the app's private
+  storage. They survive app restarts and updates:
 
   | File | Bucket | Keeps | Size |
   |---|---|---|---|
-  | `history-10s.bin` | 10 s | 24 hours | 0.75 MB |
-  | `history-5min.bin` | 5 min | 30 days | 0.75 MB |
+  | `history-10s.bin` | 10 s | 24 hours | 1.1 MB |
+  | `history-5min.bin` | 5 min | 30 days | 1.1 MB |
 
   Every row holds the average and the peak of each metric over its bucket, so a 30-day chart
   still shows a short spike. The files are memory-mapped and never grow: a row is written when its
   bucket ends and when the app goes to the background, the kernel saves it even if the app is
   killed, and a row is one small contiguous write, so recording all day wears the flash very
   little. Each row stores its own time, so earlier laps of the ring, gaps and clock jumps are
-  skipped. If the set of charted metrics changes, the files start over rather than being misread.
+  skipped. When the set of charted metrics changes, the rows are carried over by metric name: a
+  metric added since has no history (NaN, not zeros), a dropped one is left out. Only a different
+  bucket size or length starts a file over.
   They are filled with zeros up front (not sparse), so a full phone cannot crash recording later.
   The *Lista* tab shows how many rows each file holds, since when, and their size.
 - **Windows**: 1m, 5m, 15m from memory (right after a restart the older part comes from the 10 s
@@ -337,9 +341,17 @@ All history and drawing live on the phone; the agent only streams current values
   costs as much to draw as a 1-minute one, and long windows are recomputed only when a new row
   arrives. A gap longer than three samples (and at least 3 s) breaks the line: the PC was off or
   the app was in the background. A lone point is drawn as a dot.
-- `ChartView` draws 8 tiles by hand on a Canvas (4×2 in landscape, 2×4 in portrait): CPU with
-  per-core bars, RAM, GPU load, GPU temperature, GPU power, network, disk, phone battery. Paints,
-  the Path and the per-column arrays are reused, so drawing allocates nothing per point.
+- **Tiles are the user's**: hold a finger on the charts to open the editor. Every tile of the
+  catalog is a card there: the shown ones in order, with ✕ to remove them, then the rest with a
+  dashed outline and "+". Drag a card to move it (the others make room as it passes), tap a "+"
+  card to add it, *DOMYŚLNE* brings back the default eight, *GOTOWE* or Back closes the editor.
+  The layout is saved at once and survives restarts.
+- The catalog (`Tiles.kt`): CPU with per-core bars, RAM, GPU load, GPU temperature, GPU power,
+  network, disk and phone battery (the default eight), plus GPU memory, GPU clock, GPU fan, disk
+  busy time and phone temperature. The grid picks the number of columns that keeps tiles closest
+  to 4:3 for however many there are (8: 4×2 in landscape, 2×4 in portrait).
+- `ChartView` draws the tiles by hand on a Canvas. Paints, the Path and the per-column arrays are
+  reused, so drawing allocates nothing per point.
 - Cost on the POCO X6 5G at 2 frames/s: ~4% of one core with the 1m window, ~5% with 5m, ~7%
   with 15m (the *Lista* tab alone is ~5%).
 

@@ -1,13 +1,19 @@
 package dev.maklo.phonedeck
 
+import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
 import android.os.SystemClock
+import android.view.HapticFeedbackConstants
+import android.view.MotionEvent
 import android.view.View
+import android.view.ViewConfiguration
 import kotlin.math.ceil
+import kotlin.math.hypot
 
 /**
  * Grid of metric tiles, monochrome: a dim outline, an uppercase label, the
@@ -21,11 +27,17 @@ import kotlin.math.ceil
  * ([History]), topped up from the 10 s tier after an app restart; longer ones
  * read the persistent tiers ([HistoryStore]) and are only recomputed when a
  * new row arrives. Paints, the Path and the per-column arrays are reused.
+ *
+ * Which tiles, and in what order, is the user's choice ([Tiles]): holding a
+ * finger on the charts opens the editor, where every tile of the catalog is a
+ * card. A shown card is dragged to another place or removed with ✕; a dashed
+ * one is added with a tap. The grid picks its columns for however many tiles
+ * there are.
  */
 class ChartView(context: Context) : View(context) {
 
     /** Latest real value of a metric (raw / scale), or null if the PC does not report it. */
-    var latest: (String) -> Float? = { null }
+    var latest: Lookup = { null }
 
     /** Persistent history for long windows; null until the app has opened it. */
     var store: HistoryStore? = null
@@ -46,22 +58,23 @@ class ChartView(context: Context) : View(context) {
         windowIndex = (windowIndex + 1) % WINDOWS.size
     }
 
-    private class Line(val key: String, val primary: Boolean = true)
+    /** Ids of the shown tiles, in order (see [Tiles]). */
+    var order: List<String> = Tiles.DEFAULT_ORDER
+        set(value) {
+            field = Tiles.clean(value)
+            invalidate()
+        }
 
-    private class Tile(
-        val title: String,
-        val lines: List<Line>,
-        val min: Float,
-        /** Fixed top of the scale; null = autoscale to the visible maximum. */
-        val fixedMax: Float?,
-        /** Autoscale never goes below this, so noise does not look like a spike. */
-        val minMax: Float,
-        val value: (Float) -> String,
-        val detail: (() -> String?)? = null,
-        val coreBars: Boolean = false,
-        /** Label for the top of an autoscaled chart; defaults to [value]. */
-        val scale: ((Float) -> String)? = null,
-    )
+    /** The user changed the tiles or their order: save it. */
+    var onOrderChanged: (List<String>) -> Unit = {}
+
+    /** The editor opened (true) or closed: while it is open, Back closes it. */
+    var onEditChanged: (Boolean) -> Unit = {}
+
+    var editing = false
+        private set
+
+    fun endEdit() = setEditing(false)
 
     /** One series reduced to one average and one peak per pixel column. */
     private class Agg {
@@ -115,33 +128,8 @@ class ChartView(context: Context) : View(context) {
     private val dp = resources.displayMetrics.density
     private val coreKeys = Array(128) { "cpu.core$it.load" }
 
-    private val tiles = listOf(
-        Tile("CPU", listOf(Line("cpu.load")), 0f, 100f, 100f, { pct(it) }, coreBars = true),
-        Tile("RAM", listOf(Line("mem.load")), 0f, 100f, 100f, { pct(it) }, detail = {
-            pair("mem.used", "mem.total") { u, t -> "%.1f / %.0f GB".format(u / 1024, t / 1024) }
-        }),
-        Tile("GPU", listOf(Line("gpu.load")), 0f, 100f, 100f, { pct(it) }, detail = {
-            latest("gpu.clock")?.let { "%.0f MHz".format(it) }
-        }),
-        Tile("GPU · TEMPERATURA", listOf(Line("gpu.temp")), 20f, null, 80f, { "%.0f°".format(it) }, detail = {
-            latest("gpu.fan")?.let { "wentylator %.0f%%".format(it) }
-        }),
-        Tile("GPU · MOC", listOf(Line("gpu.power")), 0f, null, 100f, { "%.0f W".format(it) }, detail = {
-            pair("gpu.mem.used", "gpu.mem.total") { u, t -> "VRAM %.1f / %.0f GB".format(u / 1024, t / 1024) }
-        }),
-        Tile("SIEĆ", listOf(Line("net.rx"), Line("net.tx", primary = false)), 0f, null, 64f, { "↓ " + rate(it) },
-            detail = { latest("net.tx")?.let { "↑ " + rate(it) } }, scale = { rate(it) }),
-        Tile("DYSK", listOf(Line("disk.read"), Line("disk.write", primary = false)), 0f, null, 1024f, { "R " + rate(it) },
-            detail = {
-                val w = latest("disk.write")
-                val busy = latest("disk.busy")
-                if (w != null && busy != null) "W ${rate(w)} · ${pct(busy)} zajęty" else null
-            }, scale = { rate(it) }),
-        Tile("TELEFON", listOf(Line("phone.battery")), 0f, 100f, 100f, { pct(it) }, detail = {
-            latest("phone.temp")?.let { "%.1f °C".format(it) }
-        }),
-    )
-    private val aggs = Array(tiles.size * 2) { Agg() }
+    /** Two per catalog tile (by its place in [Tiles.ALL]), so reordering keeps each tile's cache. */
+    private val aggs = Array(Tiles.ALL.size * 2) { Agg() }
     private val steps = LongArray(2)
 
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -171,16 +159,67 @@ class ChartView(context: Context) : View(context) {
     private val path = Path()
     private val rect = RectF()
 
-    private fun pair(a: String, b: String, f: (Float, Float) -> String): String? {
-        val x = latest(a) ?: return null
-        val y = latest(b) ?: return null
-        return f(x, y)
+    // ---- editor ----
+
+    private val dash = DashPathEffect(floatArrayOf(5 * dp, 4 * dp), 0f)
+    private fun stroke(width: Float, c: Int, dashed: Boolean = false) = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = width
+        color = c
+        if (dashed) pathEffect = dash
+    }
+    private val cardOutline = stroke(dp, Theme.TEXT_3)
+    private val hiddenOutline = stroke(dp, 0xFF3A3A3A.toInt(), dashed = true)
+    private val placeholder = stroke(dp, Theme.LINE, dashed = true)
+    private val liftedOutline = stroke(2 * dp, Theme.WHITE)
+    private val doneOutline = stroke(dp, Theme.TEXT_2)
+    private val badgeRing = stroke(dp, Theme.TEXT_3)
+    private val badgeX = stroke(1.5f * dp, Theme.TEXT_2).apply { strokeCap = Paint.Cap.ROUND }
+    private val blackFill = Paint().apply { color = Theme.BLACK }
+    private val cardTitle = Theme.textPaint(context, 12f, Theme.WHITE, Theme.medium).apply { letterSpacing = 0.08f }
+    private val cardValue = Theme.textPaint(context, 20f, Theme.TEXT_2, Theme.light)
+    private val stripText = Theme.textPaint(context, 12f, Theme.WHITE, Theme.medium).apply {
+        letterSpacing = 0.12f
+        textAlign = Paint.Align.CENTER
+    }
+    private val hintPaint = Theme.textPaint(context, 11f, Theme.TEXT_3).apply { textAlign = Paint.Align.CENTER }
+
+    private val longPressMs = ViewConfiguration.getLongPressTimeout().toLong()
+    private val slop = ViewConfiguration.get(context).scaledTouchSlop.toFloat()
+    private var downX = 0f
+    private var downY = 0f
+
+    /** The touch that opened the editor: its release must not press anything in it. */
+    private var ignoreRest = false
+    private var downCard = -1
+    private var downStrip = NONE
+    private var dragId: String? = null
+    private var dragFrom: List<String> = emptyList()
+    private var dragX = 0f
+    private var dragY = 0f
+    private var grabX = 0f
+    private var grabY = 0f
+
+    /** Editor grid: columns and card size, for the whole catalog above the button strip. */
+    private var eCols = 1
+    private var eW = 0f
+    private var eH = 0f
+
+    private val longPress = Runnable {
+        ignoreRest = true
+        performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+        setEditing(true)
     }
 
     override fun onDraw(canvas: Canvas) {
-        val cols = if (width > height) 4 else 2
-        val rows = (tiles.size + cols - 1) / cols
-        val gap = 8 * dp
+        if (editing) {
+            drawEditor(canvas)
+            return
+        }
+        val n = order.size
+        val gap = GAP * dp
+        val cols = Tiles.gridColumns(n, width.toFloat(), height.toFloat(), gap)
+        val rows = (n + cols - 1) / cols
         val tw = (width - gap * (cols - 1)) / cols
         val th = (height - gap * (rows - 1)) / rows
         // Scale all text with the tile, so the grid fits small and large screens alike.
@@ -191,14 +230,13 @@ class ChartView(context: Context) : View(context) {
         labelPaint.textSize = 10 * dp * s
         val wallNow = System.currentTimeMillis()
         val elapsedNow = SystemClock.elapsedRealtime()
-        for ((i, t) in tiles.withIndex()) {
-            drawTile(canvas, t, i, (i % cols) * (tw + gap), (i / cols) * (th + gap), tw, th, wallNow, elapsedNow)
+        for ((i, id) in order.withIndex()) {
+            val t = Tiles.byId(id) ?: continue
+            drawTile(canvas, t, (i % cols) * (tw + gap), (i / cols) * (th + gap), tw, th, wallNow, elapsedNow)
         }
     }
 
-    private fun drawTile(
-        c: Canvas, t: Tile, index: Int, left: Float, top: Float, w: Float, h: Float, wallNow: Long, elapsedNow: Long,
-    ) {
+    private fun drawTile(c: Canvas, t: Tile, left: Float, top: Float, w: Float, h: Float, wallNow: Long, elapsedNow: Long) {
         rect.set(left + dp / 2, top + dp / 2, left + w - dp / 2, top + h - dp / 2)
         c.drawRoundRect(rect, 10 * dp, 10 * dp, outline)
         val pad = 12 * dp
@@ -207,7 +245,7 @@ class ChartView(context: Context) : View(context) {
         y += valuePaint.textSize * 1.05f
         c.drawText(latest(t.lines[0].key)?.let(t.value) ?: "–", left + pad - 1.5f * dp, y, valuePaint)
         y += detailPaint.textSize + 4 * dp
-        t.detail?.invoke()?.let { c.drawText(it, left + pad, y, detailPaint) }
+        t.detail?.invoke(latest)?.let { c.drawText(it, left + pad, y, detailPaint) }
 
         val chartTop = y + 10 * dp
         var chartBottom = top + h - pad
@@ -220,6 +258,7 @@ class ChartView(context: Context) : View(context) {
         val chartLeft = left + pad
         val chartRight = left + w - pad
 
+        val slot = Tiles.indexOf(t.id) * 2
         val window = WINDOWS[windowIndex]
         val cols = ((chartRight - chartLeft) / dp).toInt().coerceIn(16, 1024)
         val msPerCol = window.toFloat() / cols
@@ -227,7 +266,7 @@ class ChartView(context: Context) : View(context) {
         // A peak line only when a column spans several samples: below that it just doubles the average.
         val peaks = msPerCol >= PEAK_MIN_MS
         for ((j, line) in t.lines.withIndex()) {
-            val a = aggs[index * 2 + j]
+            val a = aggs[slot + j]
             steps[j] = aggregate(a, line.key, cols, wallNow, elapsedNow, window)
             for (x in 0 until a.n) {
                 if (a.cnt[x] == 0) continue
@@ -235,7 +274,7 @@ class ChartView(context: Context) : View(context) {
                 if (v > visible) visible = v
             }
         }
-        val max = t.fixedMax ?: (visible * 1.15f).coerceAtLeast(t.minMax)
+        val max = t.fixedMax ?: t.maxOf?.invoke(latest) ?: (visible * 1.15f).coerceAtLeast(t.minMax)
 
         c.drawLine(chartLeft, chartBottom, chartRight, chartBottom, gridPaint)
         c.drawLine(chartLeft, (chartTop + chartBottom) / 2, chartRight, (chartTop + chartBottom) / 2, gridPaint)
@@ -248,7 +287,7 @@ class ChartView(context: Context) : View(context) {
         for (pass in 0..1) {
             for ((j, line) in t.lines.withIndex()) {
                 if (line.primary != (pass == 1)) continue
-                val a = aggs[index * 2 + j]
+                val a = aggs[slot + j]
                 drawAgg(c, a, chartLeft, chartTop, chartRight, chartBottom, t.min, max,
                     gapTier, gapColumns(steps[j], msPerCol), peaks && line.primary,
                     if (line.primary) Theme.WHITE else Theme.SERIES_2)
@@ -373,16 +412,260 @@ class ChartView(context: Context) : View(context) {
         }
     }
 
+    // ---- editor: drawing ----
+
+    private fun setEditing(on: Boolean) {
+        if (editing == on) return
+        editing = on
+        dragId = null
+        onEditChanged(on)
+        invalidate()
+    }
+
+    private fun changeOrder(list: List<String>) {
+        order = list
+        onOrderChanged(order)
+    }
+
+    /** Ids in the editor: the shown tiles in order, then the rest of the catalog. */
+    private fun cards(): List<String> = order + Tiles.IDS.filter { it !in order }
+
+    /** The whole catalog as cards above the button strip: a fixed count, so nothing jumps while editing. */
+    private fun measureEditor() {
+        val gap = GAP * dp
+        val areaH = height - STRIP * dp - gap
+        val n = Tiles.ALL.size
+        eCols = Tiles.gridColumns(n, width.toFloat(), areaH, gap)
+        val rows = (n + eCols - 1) / eCols
+        eW = (width - gap * (eCols - 1)) / eCols
+        eH = (areaH - gap * (rows - 1)) / rows
+    }
+
+    private fun cardLeft(i: Int) = (i % eCols) * (eW + GAP * dp)
+    private fun cardTop(i: Int) = (i / eCols) * (eH + GAP * dp)
+
+    private fun drawEditor(c: Canvas) {
+        measureEditor()
+        for ((i, id) in cards().withIndex()) {
+            val l = cardLeft(i)
+            val t = cardTop(i)
+            rect.set(l + dp / 2, t + dp / 2, l + eW - dp / 2, t + eH - dp / 2)
+            if (id == dragId) {
+                c.drawRoundRect(rect, RADIUS * dp, RADIUS * dp, placeholder)
+            } else {
+                drawCard(c, id, i < order.size, rect, lifted = false)
+            }
+        }
+        dragId?.let {
+            val l = dragX - grabX
+            val t = dragY - grabY
+            rect.set(l, t, l + eW, t + eH)
+            drawCard(c, it, shown = true, r = rect, lifted = true)
+        }
+        drawStrip(c)
+    }
+
+    /** Title and live value; a shown card has ✕, one that is not is dashed with "+". */
+    private fun drawCard(c: Canvas, id: String, shown: Boolean, r: RectF, lifted: Boolean) {
+        val tile = Tiles.byId(id) ?: return
+        val radius = RADIUS * dp
+        if (lifted) {
+            c.drawRoundRect(r, radius, radius, blackFill) // covers the cards it is dragged over
+            c.drawRoundRect(r, radius, radius, liftedOutline)
+        } else {
+            c.drawRoundRect(r, radius, radius, if (shown) cardOutline else hiddenOutline)
+        }
+        val pad = 10 * dp
+        val title = if (shown) tile.title else "+ ${tile.title}"
+        cardTitle.color = if (shown) Theme.WHITE else Theme.TEXT_3
+        cardTitle.textSize = (12 * dp).coerceAtMost(r.height() * 0.17f)
+        val maxW = r.width() - 2 * pad - (if (shown) 2 * BADGE * dp else 0f)
+        // Too long for one line ("+ TELEFON · TEMPERATURA"): break after the dot rather than shrink it away.
+        val split = title.indexOf(" · ")
+        val lines = if (cardTitle.measureText(title) > maxW && split > 0) {
+            listOf(title.substring(0, split + 2), title.substring(split + 3))
+        } else {
+            listOf(title)
+        }
+        for (line in lines) fit(cardTitle, line, maxW)
+        var y = r.top + pad
+        for (line in lines) {
+            y += cardTitle.textSize
+            c.drawText(line, r.left + pad, y, cardTitle)
+            y += cardTitle.textSize * 0.3f
+        }
+        cardValue.color = if (shown) Theme.TEXT_2 else Theme.TEXT_3
+        cardValue.textSize = (20 * dp).coerceAtMost(r.height() * 0.28f)
+        y += cardValue.textSize * 1.3f
+        if (y < r.bottom - 4 * dp) {
+            c.drawText(latest(tile.lines[0].key)?.let(tile.value) ?: "–", r.left + pad, y, cardValue)
+        }
+        if (shown && !lifted && order.size > 1) {
+            val cx = r.right - BADGE * dp
+            val cy = r.top + BADGE * dp
+            val a = 3.5f * dp
+            c.drawCircle(cx, cy, 9 * dp, badgeRing)
+            c.drawLine(cx - a, cy - a, cx + a, cy + a, badgeX)
+            c.drawLine(cx - a, cy + a, cx + a, cy - a, badgeX)
+        }
+    }
+
+    private fun stripButtonWidth() = (width * 0.18f).coerceAtLeast(110 * dp)
+
+    /** DOMYŚLNE on the left, GOTOWE on the right, what to do in between. */
+    private fun drawStrip(c: Canvas) {
+        val top = height - STRIP * dp
+        val bw = stripButtonWidth()
+        val radius = RADIUS * dp
+        rect.set(dp / 2, top + dp / 2, bw - dp / 2, height - dp / 2)
+        c.drawRoundRect(rect, radius, radius, cardOutline)
+        stripText.color = Theme.TEXT_3
+        c.drawText("DOMYŚLNE", rect.centerX(), rect.centerY() + stripText.textSize * 0.36f, stripText)
+        rect.set(width - bw + dp / 2, top + dp / 2, width - dp / 2, height - dp / 2)
+        c.drawRoundRect(rect, radius, radius, doneOutline)
+        stripText.color = Theme.WHITE
+        c.drawText("GOTOWE", rect.centerX(), rect.centerY() + stripText.textSize * 0.36f, stripText)
+        val hint = "przeciągnij kafelek, by go przestawić  ·  ✕ usuwa  ·  dotknij +, by dodać"
+        hintPaint.textSize = 11 * dp
+        fit(hintPaint, hint, width - 2 * bw - 24 * dp)
+        c.drawText(hint, width / 2f, top + STRIP * dp / 2 + hintPaint.textSize * 0.36f, hintPaint)
+    }
+
+    private fun fit(p: Paint, text: String, maxW: Float) {
+        while (p.textSize > 8 * dp && p.measureText(text) > maxW) p.textSize -= dp / 2
+    }
+
+    // ---- editor: touch ----
+
+    /** The card under (x, y), or -1 (a gap or the strip). */
+    private fun cardAt(x: Float, y: Float): Int {
+        for (i in Tiles.ALL.indices) {
+            val l = cardLeft(i)
+            val t = cardTop(i)
+            if (x >= l && x < l + eW && y >= t && y < t + eH) return i
+        }
+        return -1
+    }
+
+    /** Where a dragged card goes: the shown place nearest to (x, y). */
+    private fun nearestShown(x: Float, y: Float): Int {
+        val gap = GAP * dp
+        val col = (x / (eW + gap)).toInt().coerceIn(0, eCols - 1)
+        val row = (y / (eH + gap)).toInt().coerceAtLeast(0)
+        return (row * eCols + col).coerceIn(0, order.size - 1)
+    }
+
+    private fun onBadge(i: Int, x: Float, y: Float) =
+        hypot(x - (cardLeft(i) + eW - BADGE * dp), y - (cardTop(i) + BADGE * dp)) <= 2 * BADGE * dp
+
+    private fun stripButton(x: Float, y: Float): Int {
+        if (y < height - STRIP * dp) return NONE
+        val bw = stripButtonWidth()
+        return when {
+            x < bw -> DEFAULTS
+            x > width - bw -> DONE
+            else -> NONE
+        }
+    }
+
+    /**
+     * Outside the editor: a tap steps the time window (the click listener), a
+     * long press opens the editor. Inside it: drag a shown card, tap ✕ or a card
+     * with "+", or a button of the strip.
+     */
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x
+                downY = e.y
+                ignoreRest = false
+                if (editing) editDown(e.x, e.y) else postDelayed(longPress, longPressMs)
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (dragId != null) {
+                    dragTo(e.x, e.y)
+                } else if (!editing && hypot(e.x - downX, e.y - downY) > slop) {
+                    removeCallbacks(longPress)
+                }
+            }
+            MotionEvent.ACTION_UP -> {
+                removeCallbacks(longPress)
+                when {
+                    ignoreRest -> {}
+                    dragId != null -> drop()
+                    editing -> editUp(e.x, e.y)
+                    hypot(e.x - downX, e.y - downY) <= slop -> performClick()
+                }
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                removeCallbacks(longPress)
+                if (dragId != null) drop()
+            }
+        }
+        return true
+    }
+
+    private fun editDown(x: Float, y: Float) {
+        measureEditor()
+        downStrip = stripButton(x, y)
+        downCard = cardAt(x, y)
+        if (downCard !in order.indices) return
+        val id = order[downCard]
+        if (order.size > 1 && onBadge(downCard, x, y)) {
+            changeOrder(order - id)
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            ignoreRest = true
+            return
+        }
+        // Picked up: it follows the finger, the others make room as it passes.
+        dragId = id
+        dragFrom = order
+        grabX = x - cardLeft(downCard)
+        grabY = y - cardTop(downCard)
+        dragX = x
+        dragY = y
+        invalidate()
+    }
+
+    private fun dragTo(x: Float, y: Float) {
+        dragX = x
+        dragY = y
+        val id = dragId ?: return
+        val from = order.indexOf(id)
+        val to = nearestShown(x, y)
+        if (from >= 0 && to != from) order = order.toMutableList().apply {
+            removeAt(from)
+            add(to, id)
+        }
+        invalidate()
+    }
+
+    private fun drop() {
+        dragId = null
+        if (order != dragFrom) onOrderChanged(order)
+        invalidate()
+    }
+
+    private fun editUp(x: Float, y: Float) {
+        val card = cardAt(x, y)
+        if (card == downCard && card >= order.size) {
+            changeOrder(order + cards()[card])
+            performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+            return
+        }
+        val strip = stripButton(x, y)
+        if (strip == NONE || strip != downStrip) return
+        when (strip) {
+            DEFAULTS -> changeOrder(Tiles.DEFAULT_ORDER)
+            DONE -> setEditing(false)
+        }
+    }
+
     companion object {
         /** Chart windows, from the in-memory samples up to the 30-day tier. */
         val WINDOWS = longArrayOf(60_000, 300_000, 900_000, 3_600_000, 21_600_000, 86_400_000, 604_800_000, 2_592_000_000)
         val WINDOW_LABELS = arrayOf("1m", "5m", "15m", "1h", "6h", "24h", "7d", "30d")
-
-        /** The metrics that have a chart line: the only ones worth keeping long-term. */
-        val CHART_KEYS = listOf(
-            "cpu.load", "mem.load", "gpu.load", "gpu.temp", "gpu.power",
-            "net.rx", "net.tx", "disk.read", "disk.write", "phone.battery",
-        )
 
         private const val RAW_MAX_MS = 900_000L
         private const val RAW_STEP_MS = 500L
@@ -391,13 +674,14 @@ class ChartView(context: Context) : View(context) {
         private const val PEAK_MIN_MS = 3_000f
         private const val PEAK = 0xFF4A4A4A.toInt()
 
-        fun pct(v: Float) = "%.0f%%".format(v)
+        /** In dp: space between tiles, the editor's button strip, corner radius, ✕ inset. */
+        private const val GAP = 8f
+        private const val STRIP = 44f
+        private const val RADIUS = 10f
+        private const val BADGE = 15f
 
-        /** Agent sends KiB/s. */
-        fun rate(kib: Float) = when {
-            kib >= 1024 * 1024 -> "%.1f GB/s".format(kib / (1024 * 1024))
-            kib >= 1024 -> "%.1f MB/s".format(kib / 1024)
-            else -> "%.0f KB/s".format(kib)
-        }
+        private const val NONE = 0
+        private const val DEFAULTS = 1
+        private const val DONE = 2
     }
 }
