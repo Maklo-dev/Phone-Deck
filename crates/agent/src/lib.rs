@@ -13,6 +13,7 @@ mod eco;
 mod extract;
 mod install;
 mod media;
+mod mic;
 mod notify;
 mod sensors;
 mod tray;
@@ -38,7 +39,8 @@ usage: deck-agent [options]
   --power-dry-run   power buttons (lock, sleep, restart, shut down) only log what they would do
   --audio           print the volume mixer and exit
   --media           print what is playing and exit
-  --wake            print the network adapter the phone wakes this PC through and exit
+  --mic             print whether the default microphone is muted and exit
+  --wake           print the network adapter the phone wakes this PC through and exit
   --test-notification  show a Windows notification with a sample code and link
                     (installed deck-agentw.exe only: it needs package identity)
   --install         copy deck-agentw.exe to %LOCALAPPDATA%\\PhoneDeck, start it with Windows
@@ -58,6 +60,7 @@ enum Command {
     Run,
     Audio,
     Media,
+    Mic,
     Wake,
     TestNotification,
     Install,
@@ -82,6 +85,7 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--test-notification" => cmd = Command::TestNotification,
             "--media" => cmd = Command::Media,
             "--wake" => cmd = Command::Wake,
+            "--mic" => cmd = Command::Mic,
             "--install" => cmd = Command::Install,
             "--uninstall" => cmd = Command::Uninstall,
             "--bench" => {
@@ -130,6 +134,10 @@ pub fn run() -> i32 {
         }
         Command::Media => {
             println!("{}", media::describe_now());
+            return 0;
+        }
+        Command::Mic => {
+            println!("{}", mic::describe());
             return 0;
         }
         Command::Wake => {
@@ -485,6 +493,8 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     // Now playing and notifications: event-driven, live exactly as long as this connection.
     let _media = media::watch(out.clone());
     let _notifications = notify::watch(out.clone());
+    // The microphone button shows the mute state live, wherever it is changed.
+    let _mic = actions::mic_button(&deck).map(|id| mic::watch(out.clone(), id));
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];

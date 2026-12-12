@@ -155,6 +155,11 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             }))),
         ),
         ("server_wake_none", enc(&ServerMsg::Wake(None))),
+        ("server_action_state", enc(&ServerMsg::ActionState { id: 7, active: true, state: "WYCISZONY".into() })),
+        (
+            "server_action_state_off",
+            enc(&ServerMsg::ActionState { id: 300, active: false, state: "WŁĄCZONY".into() }),
+        ),
         ("client_notification_action", enc(&ClientMsg::NotificationAction { id: 4_000_000_001, index: 1 })),
         ("client_clear_notifications", enc(&ClientMsg::ClearNotifications)),
         (

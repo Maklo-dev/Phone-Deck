@@ -85,6 +85,7 @@ object Proto {
                     armed = if (!r.bool()) null else r.bool(),
                 ),
             )
+            9 -> ServerMsg.ActionState(id = r.int(), active = r.bool(), state = r.string())
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
@@ -260,6 +261,9 @@ sealed interface ServerMsg {
 
     /** Where to send Wake-on-LAN once the PC is off; null: the PC has no adapter for it. */
     data class Wake(val target: WakeTarget?) : ServerMsg
+
+    /** Live state of deck button [id] (e.g. the microphone): highlighted when [active], [state] under the label. */
+    data class ActionState(val id: Int, val active: Boolean, val state: String) : ServerMsg
 
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg

@@ -583,6 +583,10 @@ class MainActivity : Activity(), AgentClient.Listener {
         runOnUiThread { deck.setButtons(actions) }
     }
 
+    override fun onActionState(state: ServerMsg.ActionState) {
+        runOnUiThread { deck.setState(state.id, state.active, state.state) }
+    }
+
     override fun onActionDone(done: ServerMsg.ActionDone) {
         runOnUiThread {
             deck.showResult(done.id, done.ok)

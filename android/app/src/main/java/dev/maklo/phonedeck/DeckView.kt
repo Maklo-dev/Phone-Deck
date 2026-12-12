@@ -20,6 +20,10 @@ import android.view.View
  * Power buttons (lock, sleep, restart, shut down) sit in one low, dimmer row
  * along the bottom, apart from the rest. Buttons marked `confirm` need a second
  * tap: the first one turns the button white and asks "NA PEWNO?" for 3 s.
+ *
+ * A button with a live state from the PC (the microphone) shows that state under
+ * its label, and an active one gets a white outline: an outline rather than a
+ * white fill, because a muted microphone can stay on screen for hours (burn-in).
  */
 class DeckView(context: Context) : View(context) {
 
@@ -35,6 +39,11 @@ class DeckView(context: Context) : View(context) {
     private var armed = -1
     private var armedAt = 0L
 
+    private class State(val active: Boolean, val text: String)
+
+    /** Live states by button id, from `ActionState`; reset with every new button list. */
+    private val states = HashMap<Int, State>()
+
     private val dp = resources.displayMetrics.density
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -42,6 +51,11 @@ class DeckView(context: Context) : View(context) {
         color = 0xFF333333.toInt()
     }
     private val flash = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = 2 * dp
+        color = Theme.WHITE
+    }
+    private val activeOutline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
         strokeWidth = 2 * dp
         color = Theme.WHITE
@@ -57,7 +71,13 @@ class DeckView(context: Context) : View(context) {
     fun setButtons(list: List<ActionDesc>) {
         buttons = list
         armed = -1
+        states.clear()
         layoutCells()
+        invalidate()
+    }
+
+    fun setState(id: Int, active: Boolean, text: String) {
+        states[id] = State(active, text)
         invalidate()
     }
 
@@ -135,11 +155,18 @@ class DeckView(context: Context) : View(context) {
                 asking -> drawConfirm(c, b.label, r)
                 b.kind == ActionKind.Power -> drawPower(c, b.label, r, inverted)
                 else -> {
+                    val st = states[b.id]
+                    val lit = st?.active == true && !inverted
+                    if (lit) c.drawRoundRect(r, radius, radius, activeOutline)
                     label.color = if (inverted) Theme.BLACK else Theme.WHITE
-                    caption.color = if (inverted) Theme.BLACK else Theme.TEXT_3
+                    caption.color = when {
+                        inverted -> Theme.BLACK
+                        lit -> Theme.WHITE
+                        else -> Theme.TEXT_3
+                    }
                     caption.textSize = (10 * dp).coerceAtMost(r.height() * 0.12f)
                     drawLabel(c, b.label, r)
-                    c.drawText(kindName(b.kind), r.centerX(), r.bottom - r.height() * 0.12f, caption)
+                    c.drawText(st?.text ?: kindName(b.kind), r.centerX(), r.bottom - r.height() * 0.12f, caption)
                 }
             }
         }

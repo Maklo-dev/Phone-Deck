@@ -10,6 +10,8 @@ nvml-wrapper = "0.11"
 nvml-wrapper-sys = "0.9"  # only for the raw device handle type
 serde = { version = "1", features = ["derive"] }
 toml = "0.8"
+# The same version `windows` already pulls in: #[implement] (COM callbacks) refers to it by name.
+windows-core = "0.61"
 
 [dependencies.windows]
 version = "0.61"

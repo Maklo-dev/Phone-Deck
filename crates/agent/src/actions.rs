@@ -38,6 +38,8 @@ pub enum Do {
     Launch { target: String, args: String },
     /// Lock, sleep, restart or shut down the PC (built-in only).
     Power(Power),
+    /// Mute or unmute the default microphone (built-in; its state is shown live, see mic.rs).
+    MicToggle,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,7 +64,7 @@ pub struct Action {
 }
 
 const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the phone (or restart the agent).
-# Only the actions below (plus built-in media, volume and power) can be triggered from the phone.
+# Only the actions below (plus built-in media, volume, microphone and power) can be triggered from the phone.
 #
 # hotkey: keys joined with "+": ctrl, shift, alt, win, a-z, 0-9, f1-f24, esc, enter, tab, space,
 #         backspace, del, ins, home, end, pgup, pgdn, up, down, left, right, prtsc,
@@ -133,6 +135,7 @@ pub fn load() -> Vec<Action> {
     add("🔉 Ciszej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_DOWN]));
     add("🔊 Głośniej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_UP]));
     add("🔇 Wycisz", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_MUTE]));
+    add("🎤 Mikrofon", ActionKind::Volume, false, Do::MicToggle);
 
     let file = read_deck_file();
     if let Some(f) = &file {
@@ -197,7 +200,14 @@ pub fn run(a: &Action) -> Result<(), String> {
         Do::Keys(keys) => send_keys(keys),
         Do::Launch { target, args } => launch(target, args),
         Do::Power(p) => power(*p),
+        // The new state reaches the phone through mic::watch, like a change made on the PC.
+        Do::MicToggle => crate::mic::toggle().map(|_| ()),
     }
+}
+
+/// Id of the microphone button, whose state is watched for the phone.
+pub fn mic_button(list: &[Action]) -> Option<u16> {
+    list.iter().find(|a| matches!(a.run, Do::MicToggle)).map(|a| a.desc.id)
 }
 
 /// Checks that `p` can be done (sleep, restart and shutdown need SeShutdownPrivilege)

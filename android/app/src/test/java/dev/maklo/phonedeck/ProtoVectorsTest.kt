@@ -94,6 +94,12 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun actionState() {
+        assertEquals(ServerMsg.ActionState(7, true, "WYCISZONY"), decode("server_action_state"))
+        assertEquals(ServerMsg.ActionState(300, false, "WŁĄCZONY"), decode("server_action_state_off"))
+    }
+
+    @Test
     fun wake() {
         assertEquals(
             ServerMsg.Wake(

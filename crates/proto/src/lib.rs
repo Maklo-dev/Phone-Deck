@@ -74,6 +74,10 @@ pub enum ServerMsg {
     /// Where to send a Wake-on-LAN packet once this PC is off, sent after `Hello`.
     /// The phone remembers it; `None` means the PC has no adapter that could wake it.
     Wake(Option<WakeTarget>),
+    /// Live state of a deck button that has one, like the microphone: sent on
+    /// connect and whenever it changes on the PC. `active` makes the phone
+    /// highlight the button, `state` is the short text it shows under the label.
+    ActionState { id: u16, active: bool, state: String },
 }
 
 /// The network adapter that can wake the PC (onboard or PCIe, never USB or virtual).

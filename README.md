@@ -21,6 +21,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [ ] Android app UI: configurable tiles and layouts
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Power buttons: lock, sleep, restart and shut down the PC from the phone, with a confirming tap
+- [x] Microphone mute button that shows the state live, whether it is changed on the phone or the PC
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
 - [x] Windows notifications on the phone (needs package identity: [packaging/](packaging/README.md))
 - [x] Notification actions: open the app on the PC, copy a one-time code or the text to the PC
@@ -31,7 +32,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | Crate | What it is |
 |---|---|
 | `crates/proto` | Wire protocol shared by agent and phone |
-| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
+| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, microphone, Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
 | `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`ChartView.kt`), power button and Wake-on-LAN (`PowerView.kt`, `Wake.kt`), text list |
 
@@ -58,6 +59,9 @@ Framing is `u32 LE length + postcard body`.
 10. Agent sends `Wake(Option<WakeTarget>)` after `Hello`: the network adapter that can wake the PC
    (name, MAC, IPv4 address and prefix, wired, whether Windows lets it wake the PC). The phone keeps
    it for when the PC is off. Added without a version bump: older peers skip it.
+11. Agent sends `ActionState { id, active, state }` for deck buttons with a live state (the
+   microphone), on connect and on every change: the phone outlines active buttons in white and shows
+   `state` under the label. Also added without a version bump.
 
 `Hello` carries `PROTOCOL_VERSION` (now 3: the `Power` kind and `confirm` changed `ActionDesc`). It
 is bumped on every change that is not purely additive, and the phone refuses an agent with another
@@ -186,6 +190,11 @@ or commands (a remote Win+R would be remote code execution).
 
 - Built in: previous / play-pause / next / stop, volume down / up / mute (media keys, so every
   player that reacts to keyboard media keys works).
+- Built in: **🎤 Mikrofon** mutes or unmutes the default microphone, and the default microphone for
+  calls (Discord, Teams) too when that is another device, so muted means no app hears you. Under the
+  label it shows *WŁĄCZONY* or *WYCISZONY* (white outline) live: Windows calls the agent back on
+  every change, made from the phone, in Sound settings or with a headset button, and when another
+  microphone becomes the default. Nothing is polled; `deck-agent --mic` prints the state.
 - Built in, in a dimmer row of their own along the bottom: **Zablokuj, Uśpij, Uruchom ponownie,
   Wyłącz** (lock, sleep, restart, shut down). All but lock need a second tap: the first turns the
   button white and asks *NA PEWNO?* for 3 s, and a second tap sooner than 0.4 s counts as a bounce,
