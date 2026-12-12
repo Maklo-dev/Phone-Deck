@@ -597,6 +597,15 @@ class MainActivity : Activity(), AgentClient.Listener {
         runOnUiThread { deck.setState(state.id, state.active, state.state) }
     }
 
+    override fun onSections(sections: List<SectionDesc>) {
+        runOnUiThread { deck.setSections(sections) }
+    }
+
+    override fun onActiveSection(index: Int?) {
+        // An app without a tab keeps the current one: a dialog or the taskbar must not flip it.
+        if (index != null) runOnUiThread { deck.showSection(index) }
+    }
+
     override fun onActionDone(done: ServerMsg.ActionDone) {
         runOnUiThread {
             deck.showResult(done.id, done.ok)

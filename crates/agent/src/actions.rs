@@ -4,7 +4,7 @@
 //! any app on the phone can reach the forwarded port, and free-form hotkeys
 //! (Win+R, type, Enter) would be remote code execution.
 
-use deck_proto::{ActionDesc, ActionKind};
+use deck_proto::{ActionDesc, ActionKind, SectionDesc};
 use serde::Deserialize;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -17,6 +17,7 @@ use windows::Win32::Security::{
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CLSCTX_LOCAL_SERVER, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE,
 };
+use windows::Win32::System::Environment::ExpandEnvironmentStringsW;
 use windows::Win32::System::Power::SetSuspendState;
 use windows::Win32::System::Shutdown::{
     ExitWindowsEx, LockWorkStation, EWX_FORCEIFHUNG, EWX_POWEROFF, EWX_REBOOT, SHTDN_REASON_FLAG_PLANNED,
@@ -32,14 +33,37 @@ use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY
 
 #[derive(Clone)]
 pub enum Do {
-    /// Pressed in order, released in reverse.
+    /// Pressed in order, released in reverse, in whatever window is in front.
     Keys(Vec<u16>),
+    /// An app's own shortcut: its window is brought to the front first (see focus.rs).
+    FocusKeys { name: String, apps: Vec<String>, keys: Vec<u16> },
     /// Opened like a double-click or Win+R: program, file, folder or URL.
     Launch { target: String, args: String },
+    /// A command for one app's media session (Spotify), or the current one when `apps` is empty.
+    Media { cmd: MediaCmd, apps: Vec<String> },
+    /// One app's slider in the Windows volume mixer.
+    AppVolume { apps: Vec<String>, step: VolStep },
     /// Lock, sleep, restart or shut down the PC (built-in only).
     Power(Power),
     /// Mute or unmute the default microphone (built-in; its state is shown live, see mic.rs).
     MicToggle,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaCmd {
+    PlayPause,
+    Next,
+    Prev,
+    Stop,
+    Shuffle,
+    Repeat,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VolStep {
+    Up,
+    Down,
+    Mute,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -61,19 +85,95 @@ pub fn set_power_dry_run(on: bool) {
 pub struct Action {
     pub desc: ActionDesc,
     pub run: Do,
+    /// Index into [`Deck::sections`]; None for the power buttons, which have a row of their own.
+    pub section: Option<u16>,
 }
+
+/// A tab of buttons on the phone: "Ogólne" first, then one per app.
+pub struct Section {
+    pub name: String,
+    /// Process names, lowercase, without .exe: the tab opens when one of them is in front.
+    pub apps: Vec<String>,
+}
+
+pub struct Deck {
+    pub actions: Vec<Action>,
+    pub sections: Vec<Section>,
+}
+
+impl Deck {
+    /// The sections as the phone gets them: each with its buttons, in order.
+    pub fn section_descs(&self) -> Vec<SectionDesc> {
+        (0..self.sections.len())
+            .map(|i| SectionDesc {
+                name: self.sections[i].name.clone(),
+                buttons: self.actions.iter().filter(|a| a.section == Some(i as u16)).map(|a| a.desc.id).collect(),
+            })
+            .collect()
+    }
+
+    /// The apps of each section, for following the app in front (focus::watch).
+    pub fn section_apps(&self) -> Vec<Vec<String>> {
+        self.sections.iter().map(|s| s.apps.clone()).collect()
+    }
+
+    fn add(&mut self, label: &str, kind: ActionKind, confirm: bool, run: Do, section: Option<u16>) {
+        let id = self.actions.len() as u16;
+        self.actions.push(Action { desc: ActionDesc { id, label: label.into(), kind, confirm }, run, section });
+    }
+
+    /// A section with its valid buttons; one without any is left out (and logged).
+    fn add_section(&mut self, s: &SectionCfg) {
+        let apps = app_names(&s.app);
+        let mut buttons = Vec::new();
+        for b in &s.button {
+            match button_action(b, &s.name, &apps) {
+                Ok(x) => buttons.push((b, x)),
+                Err(e) => log!("deck: section '{}', button '{}': {e}", s.name, b.label),
+            }
+        }
+        if buttons.is_empty() {
+            log!("deck: section '{}' has no usable button, left out", s.name);
+            return;
+        }
+        let index = self.sections.len() as u16;
+        self.sections.push(Section { name: s.name.clone(), apps });
+        for (b, (kind, run)) in buttons {
+            self.add(&b.label, kind, b.confirm, run, Some(index));
+        }
+    }
+}
+
+/// Sections for popular apps: Discord, the browser, Steam, OBS, DaVinci Resolve, Spotify, Windows.
+const PRESETS: &str = include_str!("sections.toml");
 
 const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the phone (or restart the agent).
 # Only the actions below (plus built-in media, volume, microphone and power) can be triggered from the phone.
 #
 # hotkey: keys joined with "+": ctrl, shift, alt, win, a-z, 0-9, f1-f24, esc, enter, tab, space,
 #         backspace, del, ins, home, end, pgup, pgdn, up, down, left, right, prtsc,
-#         mute, volup, voldown, playpause, next, prev, stop
-# launch: program, file, folder or URL, opened like a double-click; args: optional
+#         period, comma, minus, plus, mute, volup, voldown, playpause, next, prev, stop
+# launch: program, file, folder or URL, opened like a double-click (%VARIABLES% work); args: optional
 # confirm = true: the phone asks for a second tap before pressing it
 #
+# The buttons below go to the "Ogólne" tab. Built-in tabs for apps (Discord, Przeglądarka, Steam,
+# OBS, DaVinci, Spotify, Windows) come with the agent; to hide some of them, uncomment:
+# hide = ["obs", "davinci"]
 # Built-in power buttons (lock, sleep, restart, shut down); to hide them, uncomment:
 # power_buttons = false
+#
+# A tab of your own: buttons in [[section.button]] tables under it. `app` makes the tab open
+# when that program is in front; `focus = true` on a hotkey brings that program to the front
+# first. `media` (playpause, next, prev, stop, shuffle, repeat) and `volume` (up, down, mute)
+# act on the app without bringing it up. Example:
+#
+# [[section]]
+# name = "VS Code"
+# app = ["Code"]
+# [[section.button]]
+# label = "Polecenia"
+# hotkey = "ctrl+shift+p"
+# focus = true
 
 [[button]]
 label = "Menedżer zadań"
@@ -96,8 +196,13 @@ launch = "shell:Downloads"
 struct DeckFile {
     #[serde(default = "yes")]
     power_buttons: bool,
+    /// Built-in sections not to show, by id ("obs", "davinci"...).
+    #[serde(default)]
+    hide: Vec<String>,
     #[serde(default)]
     button: Vec<ButtonCfg>,
+    #[serde(default)]
+    section: Vec<SectionCfg>,
 }
 
 fn yes() -> bool {
@@ -105,65 +210,133 @@ fn yes() -> bool {
 }
 
 #[derive(Deserialize)]
+struct SectionCfg {
+    /// Built-in sections only: the name `hide` uses.
+    #[serde(default)]
+    id: String,
+    name: String,
+    #[serde(default)]
+    app: Vec<String>,
+    #[serde(default)]
+    button: Vec<ButtonCfg>,
+}
+
+#[derive(Deserialize)]
 struct ButtonCfg {
     label: String,
     hotkey: Option<String>,
     launch: Option<String>,
+    media: Option<String>,
+    volume: Option<String>,
     #[serde(default)]
     args: String,
     #[serde(default)]
     confirm: bool,
+    /// For a hotkey: bring the section's app to the front first.
+    #[serde(default)]
+    focus: bool,
+}
+
+/// "Discord.exe" -> "discord": how processes are matched (focus::process_stem).
+fn app_names(app: &[String]) -> Vec<String> {
+    app.iter().map(|a| a.to_lowercase().trim_end_matches(".exe").to_string()).collect()
+}
+
+/// What a button from a file does, for a section named `name` with `apps`.
+fn button_action(b: &ButtonCfg, name: &str, apps: &[String]) -> Result<(ActionKind, Do), String> {
+    match (&b.hotkey, &b.launch, &b.media, &b.volume) {
+        (Some(h), None, None, None) => {
+            let keys = parse_hotkey(h)?;
+            let run = if b.focus && !apps.is_empty() {
+                Do::FocusKeys { name: name.into(), apps: apps.to_vec(), keys }
+            } else {
+                Do::Keys(keys)
+            };
+            Ok((ActionKind::Hotkey, run))
+        }
+        (None, Some(target), None, None) => {
+            Ok((ActionKind::Launch, Do::Launch { target: target.clone(), args: b.args.clone() }))
+        }
+        (None, None, Some(m), None) => {
+            let cmd = match m.to_ascii_lowercase().as_str() {
+                "playpause" | "play" | "pause" => MediaCmd::PlayPause,
+                "next" => MediaCmd::Next,
+                "prev" | "previous" => MediaCmd::Prev,
+                "stop" => MediaCmd::Stop,
+                "shuffle" => MediaCmd::Shuffle,
+                "repeat" => MediaCmd::Repeat,
+                other => return Err(format!("unknown media command '{other}'")),
+            };
+            Ok((ActionKind::Media, Do::Media { cmd, apps: apps.to_vec() }))
+        }
+        (None, None, None, Some(v)) => {
+            if apps.is_empty() {
+                return Err("`volume` needs a section with `app`".into());
+            }
+            let step = match v.to_ascii_lowercase().as_str() {
+                "up" => VolStep::Up,
+                "down" => VolStep::Down,
+                "mute" => VolStep::Mute,
+                other => return Err(format!("unknown volume step '{other}' (up, down, mute)")),
+            };
+            Ok((ActionKind::Volume, Do::AppVolume { apps: apps.to_vec(), step }))
+        }
+        _ => Err("needs exactly one of `hotkey`, `launch`, `media` or `volume`".into()),
+    }
 }
 
 pub fn deck_path() -> Option<PathBuf> {
     Some(crate::logging::app_dir()?.join("deck.toml"))
 }
 
-/// Built-ins plus deck.toml (created with examples if missing). Read on every
-/// phone connection, so edits apply on the next connect. Problems are logged
-/// and the bad entries skipped; the built-ins always work.
-pub fn load() -> Vec<Action> {
-    let mut list = Vec::new();
-    let mut add = |label: &str, kind: ActionKind, confirm: bool, run: Do| {
-        let id = list.len() as u16;
-        list.push(Action { desc: ActionDesc { id, label: label.into(), kind, confirm }, run });
-    };
-    add("⏮ Poprzedni", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PREV]));
-    add("⏯ Play/Pauza", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PLAY_PAUSE]));
-    add("⏭ Następny", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_NEXT]));
-    add("⏹ Stop", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_STOP]));
-    add("🔉 Ciszej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_DOWN]));
-    add("🔊 Głośniej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_UP]));
-    add("🔇 Wycisz", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_MUTE]));
-    add("🎤 Mikrofon", ActionKind::Volume, false, Do::MicToggle);
+/// Built-ins, deck.toml (created with examples if missing) and the built-in app
+/// sections. Read on every phone connection, so edits apply on the next connect.
+/// Problems are logged and the bad entries skipped; the built-ins always work.
+pub fn load() -> Deck {
+    let mut deck = Deck { actions: Vec::new(), sections: vec![Section { name: "Ogólne".into(), apps: Vec::new() }] };
+    let general = Some(0);
+    deck.add("⏮ Poprzedni", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PREV]), general);
+    deck.add("⏯ Play/Pauza", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PLAY_PAUSE]), general);
+    deck.add("⏭ Następny", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_NEXT]), general);
+    deck.add("⏹ Stop", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_STOP]), general);
+    deck.add("🔉 Ciszej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_DOWN]), general);
+    deck.add("🔊 Głośniej", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_UP]), general);
+    deck.add("🔇 Wycisz", ActionKind::Volume, false, Do::Keys(vec![VK_VOLUME_MUTE]), general);
+    deck.add("🎤 Mikrofon", ActionKind::Volume, false, Do::MicToggle, general);
 
     let file = read_deck_file();
     if let Some(f) = &file {
         for b in &f.button {
-            match (&b.hotkey, &b.launch) {
-                (Some(h), None) => match parse_hotkey(h) {
-                    Ok(keys) => add(&b.label, ActionKind::Hotkey, b.confirm, Do::Keys(keys)),
-                    Err(e) => log!("deck: button '{}': {e}", b.label),
-                },
-                (None, Some(target)) => add(
-                    &b.label,
-                    ActionKind::Launch,
-                    b.confirm,
-                    Do::Launch { target: target.clone(), args: b.args.clone() },
-                ),
-                _ => log!("deck: button '{}' needs exactly one of `hotkey` or `launch`", b.label),
+            match button_action(b, "Ogólne", &[]) {
+                Ok((kind, run)) => deck.add(&b.label, kind, b.confirm, run, general),
+                Err(e) => log!("deck: button '{}': {e}", b.label),
             }
+        }
+    }
+    // The built-in app sections, minus hidden ones, then the user's own.
+    let hide = file.as_ref().map(|f| f.hide.clone()).unwrap_or_default();
+    match toml::from_str::<DeckFile>(PRESETS) {
+        Ok(presets) => {
+            for s in presets.section.iter().filter(|s| !hide.iter().any(|h| h.eq_ignore_ascii_case(&s.id))) {
+                deck.add_section(s);
+            }
+        }
+        Err(e) => log!("deck: built-in sections are broken: {e}"),
+    }
+    if let Some(f) = &file {
+        for s in &f.section {
+            deck.add_section(s);
         }
     }
     // Last, so ids of the other buttons do not move when they are hidden. Locking is
     // harmless and quick to undo; the rest end what is running, so the phone asks first.
     if file.as_ref().is_none_or(|f| f.power_buttons) {
-        add("Zablokuj", ActionKind::Power, false, Do::Power(Power::Lock));
-        add("Uśpij", ActionKind::Power, true, Do::Power(Power::Sleep));
-        add("Uruchom ponownie", ActionKind::Power, true, Do::Power(Power::Restart));
-        add("Wyłącz", ActionKind::Power, true, Do::Power(Power::Shutdown));
+        deck.add("Zablokuj", ActionKind::Power, false, Do::Power(Power::Lock), None);
+        deck.add("Uśpij", ActionKind::Power, true, Do::Power(Power::Sleep), None);
+        deck.add("Uruchom ponownie", ActionKind::Power, true, Do::Power(Power::Restart), None);
+        deck.add("Wyłącz", ActionKind::Power, true, Do::Power(Power::Shutdown), None);
     }
-    list
+    deck
 }
 
 /// deck.toml, created with examples if missing. None (logged) when unreadable or invalid.
@@ -198,11 +371,36 @@ fn read_deck_file() -> Option<DeckFile> {
 pub fn run(a: &Action) -> Result<(), String> {
     match &a.run {
         Do::Keys(keys) => send_keys(keys),
-        Do::Launch { target, args } => launch(target, args),
+        Do::FocusKeys { name, apps, keys } => {
+            crate::focus::bring_to_front(name, apps)?;
+            send_keys(keys)
+        }
+        Do::Launch { target, args } => launch(&expand_env(target), &expand_env(args)),
+        Do::Media { cmd, apps } => crate::media::command(*cmd, apps),
+        Do::AppVolume { apps, step } => crate::audio::app_volume(apps, *step),
         Do::Power(p) => power(*p),
         // The new state reaches the phone through mic::watch, like a change made on the PC.
         Do::MicToggle => crate::mic::toggle().map(|_| ()),
     }
+}
+
+/// Whether running it may take a while (window switching, media and audio calls,
+/// ShellExecute): then it runs on a thread of its own, not on the reader thread.
+pub fn is_slow(a: &Action) -> bool {
+    matches!(a.run, Do::Launch { .. } | Do::FocusKeys { .. } | Do::Media { .. } | Do::AppVolume { .. })
+}
+
+/// "%LOCALAPPDATA%\Discord\Update.exe" -> the real path: deck.toml targets may use variables.
+fn expand_env(s: &str) -> String {
+    if !s.contains('%') {
+        return s.to_string();
+    }
+    let mut buf = vec![0u16; 2048];
+    let n = unsafe { ExpandEnvironmentStringsW(&HSTRING::from(s), Some(&mut buf)) } as usize;
+    if n == 0 || n > buf.len() {
+        return s.to_string();
+    }
+    String::from_utf16_lossy(&buf[..n - 1]) // n counts the terminating NUL
 }
 
 /// Id of the microphone button, whose state is watched for the phone.
@@ -397,6 +595,10 @@ fn vk_by_name(name: &str) -> Option<u16> {
         "prtsc" | "printscreen" => 0x2C,
         "pause" => 0x13,
         "capslock" => 0x14,
+        "period" => 0xBE,
+        "comma" => 0xBC,
+        "minus" => 0xBD,
+        "plus" | "equals" => 0xBB,
         "numlock" => 0x90,
         "scrolllock" => 0x91,
         "mute" => VK_VOLUME_MUTE,
@@ -451,6 +653,44 @@ mod tests {
                 parse_hotkey(&h).unwrap();
             }
         }
+    }
+
+    #[test]
+    fn built_in_sections_are_valid() {
+        let file: DeckFile = toml::from_str(PRESETS).unwrap();
+        let mut ids = std::collections::HashSet::new();
+        for s in &file.section {
+            assert!(ids.insert(s.id.clone()), "duplicate section id '{}'", s.id);
+            assert!(!s.button.is_empty(), "section '{}' has no buttons", s.name);
+            for b in &s.button {
+                button_action(b, &s.name, &app_names(&s.app)).unwrap_or_else(|e| panic!("{} / {}: {e}", s.name, b.label));
+            }
+        }
+        for id in ["discord", "browser", "steam", "obs", "davinci", "spotify", "windows"] {
+            assert!(ids.contains(id), "no built-in section '{id}'");
+        }
+    }
+
+    #[test]
+    fn sections_of_your_own_parse() {
+        let file: DeckFile = toml::from_str(
+            "hide = [\"obs\"]\n[[section]]\nname = \"VS Code\"\napp = [\"Code.exe\"]\n\
+             [[section.button]]\nlabel = \"Polecenia\"\nhotkey = \"ctrl+shift+p\"\nfocus = true\n\
+             [[section.button]]\nlabel = \"Ciszej\"\nvolume = \"down\"\n",
+        )
+        .unwrap();
+        assert_eq!(file.hide, vec!["obs"]);
+        let s = &file.section[0];
+        let apps = app_names(&s.app);
+        assert_eq!(apps, vec!["code"]);
+        match button_action(&s.button[0], &s.name, &apps).unwrap().1 {
+            Do::FocusKeys { keys, .. } => assert_eq!(keys, vec![0x11, 0x10, 0x50]),
+            _ => panic!("a focused hotkey"),
+        }
+        assert!(matches!(button_action(&s.button[1], &s.name, &apps).unwrap().1, Do::AppVolume { step: VolStep::Down, .. }));
+        // Outside a section there is no app to bring up or to turn down.
+        assert!(matches!(button_action(&s.button[0], "Ogólne", &[]).unwrap().1, Do::Keys(_)));
+        assert!(button_action(&s.button[1], "Ogólne", &[]).is_err());
     }
 
     #[test]

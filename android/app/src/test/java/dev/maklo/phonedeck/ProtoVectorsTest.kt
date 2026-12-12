@@ -94,6 +94,22 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun sections() {
+        assertEquals(
+            ServerMsg.Sections(
+                listOf(
+                    SectionDesc("Ogólne", listOf(0, 1, 2)),
+                    SectionDesc("Przeglądarka", listOf(300, 7)),
+                    SectionDesc("Pusta", emptyList()),
+                ),
+            ),
+            decode("server_sections"),
+        )
+        assertEquals(ServerMsg.ActiveSection(1), decode("server_active_section"))
+        assertEquals(ServerMsg.ActiveSection(null), decode("server_active_section_none"))
+    }
+
+    @Test
     fun actionState() {
         assertEquals(ServerMsg.ActionState(7, true, "WYCISZONY"), decode("server_action_state"))
         assertEquals(ServerMsg.ActionState(300, false, "WŁĄCZONY"), decode("server_action_state_off"))

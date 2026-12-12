@@ -24,14 +24,28 @@ import android.view.View
  * A button with a live state from the PC (the microphone) shows that state under
  * its label, and an active one gets a white outline: an outline rather than a
  * white fill, because a muted microphone can stay on screen for hours (burn-in).
+ *
+ * The agent groups buttons into sections: "Ogólne" and one per app (Discord,
+ * the browser, OBS...). They are tabs above the grid; the tab of the app in
+ * front on the PC opens by itself, and a tap opens any other. The power row
+ * stays in every tab.
  */
 class DeckView(context: Context) : View(context) {
 
     var onPress: (Int) -> Unit = {}
 
     private var buttons: List<ActionDesc> = emptyList()
-    private var cells: Array<RectF> = emptyArray()
+
+    /** Per button, where it is drawn; null when its section is not the one shown. */
+    private var cells: Array<RectF?> = emptyArray()
     private var pressed = -1
+
+    /** Tabs from the agent; empty with an older agent (then every button is shown). */
+    private var sections: List<SectionDesc> = emptyList()
+    private var current = 0
+    private var indexById: Map<Int, Int> = emptyMap()
+    private var tabs: List<RectF> = emptyList()
+    private var downTab = -1
     private val flashOk = HashMap<Int, Boolean>()
     private val flashUntil = HashMap<Int, Long>()
 
@@ -67,11 +81,34 @@ class DeckView(context: Context) : View(context) {
         textAlign = Paint.Align.CENTER
         letterSpacing = 0.12f
     }
+    private val tabText = Theme.textPaint(context, 12f, Theme.TEXT_3, Theme.medium).apply {
+        textAlign = Paint.Align.CENTER
+        letterSpacing = 0.1f
+    }
+    private val tabLine = Paint().apply { color = Theme.LINE; strokeWidth = dp }
 
     fun setButtons(list: List<ActionDesc>) {
         buttons = list
+        indexById = list.withIndex().associate { it.value.id to it.index }
         armed = -1
         states.clear()
+        layoutCells()
+        invalidate()
+    }
+
+    /** The agent's tabs (sent after the buttons). The open one stays open if it still exists. */
+    fun setSections(list: List<SectionDesc>) {
+        sections = list
+        if (current !in list.indices) current = 0
+        layoutCells()
+        invalidate()
+    }
+
+    /** Opens tab [index]: the agent says its app came to the front. */
+    fun showSection(index: Int) {
+        if (index !in sections.indices || index == current) return
+        current = index
+        armed = -1
         layoutCells()
         invalidate()
     }
@@ -90,17 +127,40 @@ class DeckView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutCells()
 
+    /** Buttons of the open tab, in its order, power buttons aside; all of them without tabs. */
+    private fun shownMain(): List<Int> {
+        val main = if (sections.isEmpty()) {
+            buttons.indices.toList()
+        } else {
+            sections[current.coerceIn(0, sections.size - 1)].buttons.mapNotNull { indexById[it] }
+        }
+        return main.filter { buttons[it].kind != ActionKind.Power }
+    }
+
     private fun layoutCells() {
         val n = buttons.size
-        if (n == 0 || width == 0) {
-            cells = emptyArray()
-            return
-        }
-        val gap = 10 * dp
         val out = arrayOfNulls<RectF>(n)
+        cells = out
+        tabs = emptyList()
+        if (n == 0 || width == 0) return
+        val gap = 10 * dp
+        var gridTop = 0f
         var gridH = height.toFloat()
 
-        // Power buttons: one low row along the bottom, kept apart from the rest.
+        // Tabs, when there is more than one section: as wide as their names, or equal
+        // shares of the width when the names do not fit side by side.
+        if (sections.size > 1) {
+            val h = TAB_H * dp
+            tabText.textSize = 12 * dp
+            val natural = sections.map { tabText.measureText(it.name.uppercase()) + 2 * TAB_PAD * dp }
+            val widths = if (natural.sum() <= width) natural else List(sections.size) { width.toFloat() / sections.size }
+            var x = 0f
+            tabs = widths.map { w -> RectF(x, 0f, x + w, h).also { x += w } }
+            gridTop = h + gap
+            gridH -= gridTop
+        }
+
+        // Power buttons: one low row along the bottom, kept apart from the rest, in every tab.
         val power = buttons.indices.filter { buttons[it].kind == ActionKind.Power }
         if (power.isNotEmpty()) {
             val h = (48 * dp).coerceAtMost(height * 0.3f)
@@ -110,10 +170,10 @@ class DeckView(context: Context) : View(context) {
                 val l = k * (w + gap)
                 out[i] = RectF(l + dp / 2, top + dp / 2, l + w - dp / 2, height - dp / 2)
             }
-            gridH = top - 2 * gap
+            gridH = top - 2 * gap - gridTop
         }
 
-        val main = buttons.indices.filter { buttons[it].kind != ActionKind.Power }
+        val main = shownMain()
         val m = main.size
         if (m > 0) {
             val minH = 56 * dp
@@ -126,12 +186,28 @@ class DeckView(context: Context) : View(context) {
             val ch = ((gridH - gap * (rows - 1)) / rows).coerceAtMost(cw * 0.7f)
             main.forEachIndexed { k, i ->
                 val l = (k % cols) * (cw + gap)
-                val t = (k / cols) * (ch + gap)
+                val t = gridTop + (k / cols) * (ch + gap)
                 out[i] = RectF(l + dp / 2, t + dp / 2, l + cw - dp / 2, t + ch - dp / 2)
             }
         }
-        cells = Array(n) { out[it]!! }
     }
+
+    private fun drawTabs(c: Canvas) {
+        if (tabs.isEmpty()) return
+        for ((i, r) in tabs.withIndex()) {
+            val name = sections[i].name.uppercase()
+            val open = i == current
+            tabText.color = if (open) Theme.WHITE else Theme.TEXT_3
+            tabText.typeface = if (open) Theme.medium else Theme.regular
+            tabText.textSize = 12 * dp
+            while (tabText.textSize > 8 * dp && tabText.measureText(name) > r.width() - 8 * dp) tabText.textSize -= dp / 2
+            c.drawText(name, r.centerX(), r.centerY() + tabText.textSize * 0.36f, tabText)
+        }
+        val y = tabs[0].bottom
+        c.drawLine(0f, y, width.toFloat(), y, tabLine)
+    }
+
+    private fun tabAt(x: Float, y: Float) = tabs.indexOfFirst { it.contains(x, y) }
 
     override fun onDraw(c: Canvas) {
         if (buttons.isEmpty()) {
@@ -140,6 +216,7 @@ class DeckView(context: Context) : View(context) {
             c.drawText("brak przycisków: połącz telefon z agentem", width / 2f, height / 2f, caption)
             return
         }
+        drawTabs(c)
         val now = SystemClock.uptimeMillis()
         val radius = 12 * dp
         for ((i, b) in buttons.withIndex()) {
@@ -223,16 +300,28 @@ class DeckView(context: Context) : View(context) {
         while (label.textSize > 9 * dp && label.measureText(text) > maxW) label.textSize -= dp
     }
 
-    private fun hit(x: Float, y: Float): Int = cells.indexOfFirst { it.contains(x, y) }
+    private fun hit(x: Float, y: Float): Int = cells.indexOfFirst { it != null && it.contains(x, y) }
 
     @SuppressLint("ClickableViewAccessibility")
     override fun onTouchEvent(e: MotionEvent): Boolean {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                pressed = hit(e.x, e.y)
+                downTab = tabAt(e.x, e.y)
+                pressed = if (downTab >= 0) -1 else hit(e.x, e.y)
                 invalidate()
             }
             MotionEvent.ACTION_UP -> {
+                if (downTab >= 0) {
+                    if (tabAt(e.x, e.y) == downTab && downTab != current) {
+                        current = downTab
+                        armed = -1
+                        performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
+                        layoutCells()
+                    }
+                    downTab = -1
+                    invalidate()
+                    return true
+                }
                 val i = hit(e.x, e.y)
                 if (i >= 0 && i == pressed) tap(buttons[i]) else armed = -1
                 pressed = -1
@@ -274,6 +363,10 @@ class DeckView(context: Context) : View(context) {
         const val FLASH_MS = 700L
         const val CONFIRM_MS = 3_000L
         const val CONFIRM_MIN_MS = 400L
+
+        /** In dp: the tab row's height and the space around a tab's name. */
+        const val TAB_H = 36f
+        const val TAB_PAD = 14f
 
         fun kindName(k: ActionKind) = when (k) {
             ActionKind.Media -> "MULTIMEDIA"

@@ -78,6 +78,19 @@ pub enum ServerMsg {
     /// connect and whenever it changes on the PC. `active` makes the phone
     /// highlight the button, `state` is the short text it shows under the label.
     ActionState { id: u16, active: bool, state: String },
+    /// Deck sections, shown as tabs: the general one first, then one per app
+    /// (Discord, the browser, OBS...). Each lists its buttons by id; power buttons
+    /// are in none, the phone keeps them in their own row. Sent after `Actions`.
+    Sections(Vec<SectionDesc>),
+    /// The section of the app in front on the PC, sent on connect and whenever it
+    /// changes; `None` when that app has no section. The phone opens that tab.
+    ActiveSection(Option<u16>),
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
+pub struct SectionDesc {
+    pub name: String,
+    pub buttons: Vec<u16>,
 }
 
 /// The network adapter that can wake the PC (onboard or PCIe, never USB or virtual).

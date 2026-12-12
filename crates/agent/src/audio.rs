@@ -4,6 +4,7 @@
 //! asks (`GetAudio`) only while its mixer page is open. The default device is
 //! looked up on every call, so switching to headphones just works.
 
+use crate::actions::VolStep;
 use deck_proto::{AudioApp, AudioState, MASTER_VOLUME};
 use std::collections::BTreeMap;
 use windows::core::{Interface, PWSTR};
@@ -110,6 +111,41 @@ pub fn set_mute(pid: u32, muted: bool) -> Res<()> {
         }
     }
     Ok(())
+}
+
+/// One app's slider in the Windows mixer, without bringing the app up: every
+/// audio session of a process named in `apps` (lowercase, no .exe) goes 10 %
+/// up or down, or gets its mute toggled (all to the same new state).
+pub fn app_volume(apps: &[String], step: VolStep) -> Result<(), String> {
+    init_thread();
+    let d = device().map_err(|e| format!("dźwięk niedostępny: {e}"))?;
+    let mut found = false;
+    let mut mute_to: Option<bool> = None;
+    for (pid, system, _, vol) in sessions(&d).map_err(|e| format!("mikser: {e}"))? {
+        if system || !crate::focus::process_stem(pid).is_some_and(|s| apps.contains(&s)) {
+            continue;
+        }
+        found = true;
+        let r = unsafe {
+            match step {
+                VolStep::Up | VolStep::Down => vol.GetMasterVolume().and_then(|v| {
+                    // Whole tens, so a few presses land on round numbers.
+                    let tens = (v * 10.0).round() + if step == VolStep::Up { 1.0 } else { -1.0 };
+                    vol.SetMasterVolume((tens / 10.0).clamp(0.0, 1.0), std::ptr::null())
+                }),
+                VolStep::Mute => vol.GetMute().and_then(|m| {
+                    let to = *mute_to.get_or_insert(!m.as_bool());
+                    vol.SetMute(to, std::ptr::null())
+                }),
+            }
+        };
+        r.map_err(|e| format!("mikser: {e}"))?;
+    }
+    if found {
+        Ok(())
+    } else {
+        Err("tej aplikacji nie ma teraz w mikserze (nie gra albo nie jest uruchomiona)".into())
+    }
 }
 
 fn percent(scalar: f32) -> u8 {

@@ -10,6 +10,7 @@ mod audio;
 mod clipboard;
 mod crash;
 mod eco;
+mod focus;
 mod extract;
 mod install;
 mod media;
@@ -308,8 +309,8 @@ fn report_battery(logged: &mut Option<BatteryInfo>, b: BatteryInfo) {
 
 /// Presses deck button `id` and reports the result to the phone. Launches run on
 /// their own thread (ShellExecute can take a while); keys are sent right away.
-fn invoke(deck: &Arc<Vec<actions::Action>>, id: u16, out: &Arc<Mutex<TcpStream>>) {
-    let Some(action) = deck.get(id as usize).cloned() else {
+fn invoke(deck: &Arc<actions::Deck>, id: u16, out: &Arc<Mutex<TcpStream>>) {
+    let Some(action) = deck.actions.get(id as usize).cloned() else {
         log!("phone pressed unknown button {id}");
         reply(out, id, Err("nieznany przycisk".into()));
         return;
@@ -335,7 +336,7 @@ fn invoke(deck: &Arc<Vec<actions::Action>>, id: u16, out: &Arc<Mutex<TcpStream>>
         });
         return;
     }
-    let is_launch = matches!(action.run, actions::Do::Launch { .. });
+    let slow = actions::is_slow(&action);
     let work = move || {
         let result = actions::run(&action);
         match &result {
@@ -344,8 +345,8 @@ fn invoke(deck: &Arc<Vec<actions::Action>>, id: u16, out: &Arc<Mutex<TcpStream>>
         }
         reply(&out, id, result);
     };
-    if is_launch {
-        let _ = thread::Builder::new().name("launch".into()).spawn(work);
+    if slow {
+        let _ = thread::Builder::new().name("deck-action".into()).spawn(work);
     } else {
         work();
     }
@@ -476,8 +477,10 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
         metrics: catalog.descs.clone(),
     };
     write_msg(&mut *out.lock().unwrap(), &hello, &mut buf)?;
-    let buttons = ServerMsg::Actions(deck.iter().map(|a| a.desc.clone()).collect());
+    let buttons = ServerMsg::Actions(deck.actions.iter().map(|a| a.desc.clone()).collect());
     write_msg(&mut *out.lock().unwrap(), &buttons, &mut buf)?;
+    // Tabs: "Ogólne", then one per app; older phones skip this and show all buttons at once.
+    write_msg(&mut *out.lock().unwrap(), &ServerMsg::Sections(deck.section_descs()), &mut buf)?;
     // Where to send Wake-on-LAN once this PC is off: the phone keeps it for then.
     // On its own thread: asking Windows whether the adapter may wake the PC takes ~0.25 s.
     let wake_out = out.clone();
@@ -494,7 +497,9 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     let _media = media::watch(out.clone());
     let _notifications = notify::watch(out.clone());
     // The microphone button shows the mute state live, wherever it is changed.
-    let _mic = actions::mic_button(&deck).map(|id| mic::watch(out.clone(), id));
+    let _mic = actions::mic_button(&deck.actions).map(|id| mic::watch(out.clone(), id));
+    // The tab of the app in front opens on the phone by itself.
+    let _foreground = focus::watch(out.clone(), deck.section_apps());
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];

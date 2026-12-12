@@ -1,0 +1,277 @@
+# Built-in deck sections: one tab per app on the phone, in this order, after "Ogólne".
+# Same format as [[section]] in deck.toml; hide any of these there with  hide = ["obs", ...].
+#
+#   app     process names without .exe: the phone opens the tab when one of them is in front
+#   hotkey  keys joined with "+"; with  focus = true  the app's window is brought to the front
+#           first (its own shortcuts). Without focus they go to whatever is in front, which is
+#           how global shortcuts work: F13-F24 exist on no keyboard, so bind them in the app
+#           (open its shortcut settings and press the button on the phone to record it).
+#   launch  program, file, folder or URL (steam://, spotify:), opened like a double-click
+#   media   playpause, next, prev, stop, shuffle, repeat: for this app's media session
+#           (the one Windows shows by the volume flyout), without bringing it to the front
+#   volume  up, down, mute: this app's slider in the Windows volume mixer
+
+[[section]]
+id = "discord"
+name = "Discord"
+app = ["Discord"]
+
+[[section.button]]
+label = "Wycisz mikrofon"
+hotkey = "f13"    # Discord: Ustawienia > Skróty klawiszowe > Przełącz wyciszenie
+[[section.button]]
+label = "Wyłącz dźwięk"
+hotkey = "f14"    # Przełącz wyłączenie dźwięku
+[[section.button]]
+label = "Discord ciszej"
+volume = "down"
+[[section.button]]
+label = "Discord głośniej"
+volume = "up"
+[[section.button]]
+label = "Discord bez dźwięku"
+volume = "mute"
+[[section.button]]
+label = "Otwórz Discord"
+launch = "%LOCALAPPDATA%\\Discord\\Update.exe"
+args = "--processStart Discord.exe"
+
+[[section]]
+id = "browser"
+name = "Przeglądarka"
+app = ["opera", "chrome", "msedge", "firefox", "brave", "vivaldi"]
+
+[[section.button]]
+label = "Wstecz"
+hotkey = "alt+left"
+focus = true
+[[section.button]]
+label = "Dalej"
+hotkey = "alt+right"
+focus = true
+[[section.button]]
+label = "Odśwież"
+hotkey = "f5"
+focus = true
+[[section.button]]
+label = "Nowa karta"
+hotkey = "ctrl+t"
+focus = true
+[[section.button]]
+label = "Zamknij kartę"
+hotkey = "ctrl+w"
+focus = true
+[[section.button]]
+label = "Przywróć kartę"
+hotkey = "ctrl+shift+t"
+focus = true
+[[section.button]]
+label = "Poprzednia karta"
+hotkey = "ctrl+shift+tab"
+focus = true
+[[section.button]]
+label = "Następna karta"
+hotkey = "ctrl+tab"
+focus = true
+[[section.button]]
+label = "Pełny ekran"
+hotkey = "f11"
+focus = true
+[[section.button]]
+label = "Pobrane"
+hotkey = "ctrl+j"     # Firefox: ctrl+shift+y
+focus = true
+[[section.button]]
+label = "Okno prywatne"
+hotkey = "ctrl+shift+n"     # Firefox: ctrl+shift+p
+focus = true
+
+[[section]]
+id = "steam"
+name = "Steam"
+app = ["steam", "steamwebhelper"]
+
+[[section.button]]
+label = "Biblioteka"
+launch = "steam://open/games"
+[[section.button]]
+label = "Sklep"
+launch = "steam://url/StoreFrontPage"
+[[section.button]]
+label = "Znajomi"
+launch = "steam://open/friends"
+[[section.button]]
+label = "Pobieranie"
+launch = "steam://open/downloads"
+[[section.button]]
+label = "Zrzuty ekranu"
+launch = "steam://open/screenshots"
+[[section.button]]
+label = "Big Picture"
+launch = "steam://open/bigpicture"
+
+[[section]]
+id = "obs"
+name = "OBS"
+app = ["obs64", "obs32"]
+
+# OBS: Ustawienia > Skróty klawiszowe. The same key for start and stop makes one toggle.
+[[section.button]]
+label = "Nagrywanie"
+hotkey = "f15"    # Rozpocznij nagrywanie + Zatrzymaj nagrywanie
+[[section.button]]
+label = "Transmisja"
+hotkey = "f16"    # Rozpocznij transmisję + Zatrzymaj transmisję
+[[section.button]]
+label = "Pauza nagrywania"
+hotkey = "f17"    # Wstrzymaj nagrywanie + Wznów nagrywanie
+[[section.button]]
+label = "Zapisz powtórkę"
+hotkey = "f18"    # Zapisz bufor powtórki
+[[section.button]]
+label = "Scena 1"
+hotkey = "f19"    # in the scene's own entry: Przełącz na scenę
+[[section.button]]
+label = "Scena 2"
+hotkey = "f20"
+[[section.button]]
+label = "Scena 3"
+hotkey = "f21"
+[[section.button]]
+label = "Wycisz mikrofon"
+hotkey = "f22"    # Mikrofon/Aux: Wycisz + Wyłącz wyciszenie
+
+[[section]]
+id = "davinci"
+name = "DaVinci"
+app = ["Resolve"]
+
+[[section.button]]
+label = "Odtwórz / stop"
+hotkey = "space"
+focus = true
+[[section.button]]
+label = "Wstecz (J)"
+hotkey = "j"
+focus = true
+[[section.button]]
+label = "Stop (K)"
+hotkey = "k"
+focus = true
+[[section.button]]
+label = "Do przodu (L)"
+hotkey = "l"
+focus = true
+[[section.button]]
+label = "Punkt In"
+hotkey = "i"
+focus = true
+[[section.button]]
+label = "Punkt Out"
+hotkey = "o"
+focus = true
+[[section.button]]
+label = "Znacznik"
+hotkey = "m"
+focus = true
+[[section.button]]
+label = "Tnij"
+hotkey = "ctrl+b"
+focus = true
+[[section.button]]
+label = "Cofnij"
+hotkey = "ctrl+z"
+focus = true
+[[section.button]]
+label = "Ponów"
+hotkey = "ctrl+shift+z"
+focus = true
+[[section.button]]
+label = "Zapisz"
+hotkey = "ctrl+s"
+focus = true
+[[section.button]]
+label = "Montaż"
+hotkey = "shift+4"
+focus = true
+[[section.button]]
+label = "Kolor"
+hotkey = "shift+6"
+focus = true
+[[section.button]]
+label = "Fairlight"
+hotkey = "shift+7"
+focus = true
+[[section.button]]
+label = "Eksport"
+hotkey = "shift+8"
+focus = true
+[[section.button]]
+label = "Pełny ekran"
+hotkey = "ctrl+f"
+focus = true
+
+[[section]]
+id = "spotify"
+name = "Spotify"
+app = ["Spotify"]
+
+[[section.button]]
+label = "Poprzedni"
+media = "prev"
+[[section.button]]
+label = "Play / pauza"
+media = "playpause"
+[[section.button]]
+label = "Następny"
+media = "next"
+[[section.button]]
+label = "Losowo"
+media = "shuffle"
+[[section.button]]
+label = "Powtarzaj"
+media = "repeat"
+[[section.button]]
+label = "Spotify ciszej"
+volume = "down"
+[[section.button]]
+label = "Spotify głośniej"
+volume = "up"
+[[section.button]]
+label = "Otwórz Spotify"
+launch = "spotify:"
+
+[[section]]
+id = "windows"
+name = "Windows"
+
+[[section.button]]
+label = "Pulpit"
+hotkey = "win+d"
+[[section.button]]
+label = "Eksplorator"
+hotkey = "win+e"
+[[section.button]]
+label = "Widok zadań"
+hotkey = "win+tab"
+[[section.button]]
+label = "Pulpit wirtualny ←"
+hotkey = "ctrl+win+left"
+[[section.button]]
+label = "Pulpit wirtualny →"
+hotkey = "ctrl+win+right"
+[[section.button]]
+label = "Schowek"
+hotkey = "win+v"
+[[section.button]]
+label = "Emoji"
+hotkey = "win+period"
+[[section.button]]
+label = "Ustawienia"
+hotkey = "win+i"
+[[section.button]]
+label = "Menedżer zadań"
+hotkey = "ctrl+shift+esc"
+[[section.button]]
+label = "Zrzut ekranu"
+hotkey = "win+shift+s"

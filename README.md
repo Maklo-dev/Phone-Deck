@@ -19,7 +19,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
   from 1 minute to 30 days
 - [x] PC off: the phone shows only a power button that wakes the PC (Wake-on-LAN over Wi-Fi)
 - [x] Chart tiles chosen and ordered on the phone (hold a finger on the charts), five new ones
-- [ ] Deck pages: several pages of buttons defined in `deck.toml`
+- [x] Deck tabs per app (Discord, browser, Steam, OBS, DaVinci Resolve, Spotify, Windows, your own);
+  the tab of the app in front on the PC opens by itself
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Power buttons: lock, sleep, restart and shut down the PC from the phone, with a confirming tap
 - [x] Microphone mute button that shows the state live, whether it is changed on the phone or the PC
@@ -33,7 +34,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | Crate | What it is |
 |---|---|
 | `crates/proto` | Wire protocol shared by agent and phone |
-| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, microphone, Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
+| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, deck with app sections (`sections.toml`), app in front, microphone, Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
 | `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`Tiles.kt`, `ChartView.kt`), power button and Wake-on-LAN (`PowerView.kt`, `Wake.kt`), text list |
 
@@ -63,6 +64,10 @@ Framing is `u32 LE length + postcard body`.
 11. Agent sends `ActionState { id, active, state }` for deck buttons with a live state (the
    microphone), on connect and on every change: the phone outlines active buttons in white and shows
    `state` under the label. Also added without a version bump.
+12. Agent sends `Sections([SectionDesc { name, buttons }])` after `Actions`: the deck's tabs, each
+   listing its button ids (power buttons are in none), and `ActiveSection(Option<u16>)` on connect
+   and whenever the app in front on the PC changes. Both added without a version bump: an older
+   phone shows all buttons at once.
 
 `Hello` carries `PROTOCOL_VERSION` (now 3: the `Power` kind and `confirm` changed `ActionDesc`). It
 is bumped on every change that is not purely additive, and the phone refuses an agent with another
@@ -252,6 +257,48 @@ shutdown are `ExitWindowsEx`, a full shutdown, where apps with unsaved work can 
 apps that hang are closed. Sleep, restart and shutdown first enable SeShutdownPrivilege, which
 every interactive user holds but processes start without. To try the buttons from the phone
 without losing the PC, start the agent with `--power-dry-run`: they then only write to the log.
+
+#### Tabs for apps
+
+The deck has a tab per app above the buttons: *Ogólne* (the built-ins and the `[[button]]`s of
+`deck.toml`), then Discord, Przeglądarka, Steam, OBS, DaVinci, Spotify and Windows, which come
+with the agent (`crates/agent/src/sections.toml`), then tabs of your own. When an app with a tab
+comes to the front on the PC, its tab opens on the phone by itself (a WinEvent hook on the
+foreground window: Windows calls the agent on every change, nothing is polled); a tap opens any
+tab, and an app without a tab leaves the open one alone. The power row stays in every tab.
+
+A button does one of four things, chosen to disturb the PC as little as possible:
+
+| Key in `deck.toml` | What happens | Used for |
+|---|---|---|
+| `hotkey` + `focus = true` | the tab's app is brought to the front, then the keys go to it | the browser, DaVinci Resolve |
+| `hotkey` | the keys go to whatever is in front | Windows shortcuts; global shortcuts of Discord and OBS |
+| `media` | `playpause`, `next`, `prev`, `stop`, `shuffle`, `repeat` for the app's own media session, without bringing it up | Spotify |
+| `volume` | `up`, `down` (by 10 %) or `mute` of the app's slider in the Windows mixer | Discord, Spotify |
+| `launch` | a program, file, folder or URL, `%VARIABLES%` allowed | Steam (`steam://open/games`), opening apps |
+
+Discord and OBS react to keys only while they are in front, unless a shortcut is set as global in
+the app. Their buttons send F13 to F22, which no keyboard has, so they never clash with anything:
+bind them once by recording a shortcut in the app and pressing the button on the phone.
+
+| App | Where | Keys |
+|---|---|---|
+| Discord | Ustawienia → Skróty klawiszowe | F13 Przełącz wyciszenie, F14 Przełącz wyłączenie dźwięku |
+| OBS | Ustawienia → Skróty klawiszowe | F15 nagrywanie (start and stop on the same key), F16 transmisja, F17 pauza nagrywania, F18 zapisz powtórkę, F19-F21 scenes 1-3, F22 mute the mic |
+
+In `deck.toml`, `hide = ["obs", "davinci"]` hides built-in tabs (ids: `discord`, `browser`,
+`steam`, `obs`, `davinci`, `spotify`, `windows`) and a tab of your own is a `[[section]]`:
+
+```toml
+[[section]]
+name = "VS Code"
+app = ["Code"]               # process names without .exe: the tab follows them
+
+[[section.button]]
+label = "Polecenia"
+hotkey = "ctrl+shift+p"
+focus = true                 # bring VS Code to the front first
+```
 
 ### Look: monochrome for an always-on OLED
 

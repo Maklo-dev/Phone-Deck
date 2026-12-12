@@ -4,6 +4,7 @@
 //! While a track plays the phone advances the position itself, so a message is
 //! sent only on real changes (track, play/pause, seek), not every second.
 
+use crate::actions::MediaCmd;
 use deck_proto::{MediaInfo, ServerMsg};
 use std::net::TcpStream;
 use std::sync::mpsc::{channel, Receiver, Sender};
@@ -15,6 +16,7 @@ use windows::Media::Control::{
     GlobalSystemMediaTransportControlsSession as Session, GlobalSystemMediaTransportControlsSessionManager as Manager,
     GlobalSystemMediaTransportControlsSessionPlaybackStatus as Status,
 };
+use windows::Media::MediaPlaybackAutoRepeatMode;
 use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
 use windows::Win32::System::SystemInformation::GetSystemTimeAsFileTime;
 
@@ -222,6 +224,57 @@ fn read(s: &Session) -> windows::core::Result<MediaInfo> {
 
 /// The name the Start menu shows for an app id ("1758567194" -> "Opera"), with
 /// a string-based fallback. Shell lookups are cached per id.
+/// A media command for one app's session (`apps`: process-like names such as
+/// "spotify", matched in its app id), or for the current session when empty.
+/// Works without bringing the app to the front.
+pub fn command(cmd: MediaCmd, apps: &[String]) -> Result<(), String> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+    }
+    let fail = |e: windows::core::Error| format!("multimedia: {e}");
+    let manager = Manager::RequestAsync().and_then(|op| op.get()).map_err(fail)?;
+    let session = if apps.is_empty() {
+        manager.GetCurrentSession().ok()
+    } else {
+        let all = manager.GetSessions().map_err(fail)?;
+        (0..all.Size().map_err(fail)?).filter_map(|i| all.GetAt(i).ok()).find(|s| {
+            s.SourceAppUserModelId()
+                .map(|id| id.to_string().to_lowercase())
+                .is_ok_and(|id| apps.iter().any(|a| id.contains(a.as_str())))
+        })
+    };
+    let s = session.ok_or_else(|| "ta aplikacja nic teraz nie odtwarza (albo nie jest uruchomiona)".to_string())?;
+    let done = match cmd {
+        MediaCmd::PlayPause => s.TryTogglePlayPauseAsync().and_then(|op| op.get()),
+        MediaCmd::Next => s.TrySkipNextAsync().and_then(|op| op.get()),
+        MediaCmd::Prev => s.TrySkipPreviousAsync().and_then(|op| op.get()),
+        MediaCmd::Stop => s.TryStopAsync().and_then(|op| op.get()),
+        MediaCmd::Shuffle => {
+            let on = s.GetPlaybackInfo().and_then(|p| p.IsShuffleActive()).and_then(|r| r.Value()).unwrap_or(false);
+            s.TryChangeShuffleActiveAsync(!on).and_then(|op| op.get())
+        }
+        MediaCmd::Repeat => {
+            let now = s
+                .GetPlaybackInfo()
+                .and_then(|p| p.AutoRepeatMode())
+                .and_then(|r| r.Value())
+                .unwrap_or(MediaPlaybackAutoRepeatMode::None);
+            let next = match now {
+                MediaPlaybackAutoRepeatMode::None => MediaPlaybackAutoRepeatMode::List,
+                MediaPlaybackAutoRepeatMode::List => MediaPlaybackAutoRepeatMode::Track,
+                _ => MediaPlaybackAutoRepeatMode::None,
+            };
+            s.TryChangeAutoRepeatModeAsync(next).and_then(|op| op.get())
+        }
+    }
+    .map_err(fail)?;
+    if done {
+        Ok(())
+    } else {
+        Err("aplikacja nie przyjęła tego polecenia".into())
+    }
+}
+
 fn app_name(aumid: &str) -> String {
     static CACHE: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap();

@@ -86,6 +86,8 @@ object Proto {
                 ),
             )
             9 -> ServerMsg.ActionState(id = r.int(), active = r.bool(), state = r.string())
+            10 -> ServerMsg.Sections(List(r.int()) { SectionDesc(name = r.string(), buttons = List(r.int()) { r.int() }) })
+            11 -> ServerMsg.ActiveSection(if (!r.bool()) null else r.int())
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
@@ -265,6 +267,12 @@ sealed interface ServerMsg {
     /** Live state of deck button [id] (e.g. the microphone): highlighted when [active], [state] under the label. */
     data class ActionState(val id: Int, val active: Boolean, val state: String) : ServerMsg
 
+    /** Deck tabs: "Ogólne" first, then one per app; each lists its buttons by id. */
+    data class Sections(val sections: List<SectionDesc>) : ServerMsg
+
+    /** The tab of the app in front on the PC; null when that app has none. */
+    data class ActiveSection(val index: Int?) : ServerMsg
+
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg
 }
@@ -285,6 +293,9 @@ data class WakeTarget(
 
 /** Order must match `ActionKind` in crates/proto: the variant index is on the wire. */
 enum class ActionKind { Media, Volume, Hotkey, Launch, Power }
+
+/** A deck tab and its buttons' ids, in order. */
+data class SectionDesc(val name: String, val buttons: List<Int>)
 
 /** [confirm]: ask for a second tap before sending (sleep, restart, shutdown). */
 data class ActionDesc(val id: Int, val label: String, val kind: ActionKind, val confirm: Boolean = false)

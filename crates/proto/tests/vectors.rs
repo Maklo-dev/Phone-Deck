@@ -11,8 +11,8 @@
 
 use deck_proto::{
     read_msg, write_msg, ActionDesc, ActionKind, AudioApp, AudioState, BatteryInfo, ClientMsg, MediaInfo, MetricDesc,
-    NotificationAction, NotificationActionKind, NotificationInfo, NotificationsState, ServerMsg, Unit, WakeTarget,
-    MASTER_VOLUME, PROTOCOL_VERSION,
+    NotificationAction, NotificationActionKind, NotificationInfo, NotificationsState, SectionDesc, ServerMsg, Unit,
+    WakeTarget, MASTER_VOLUME, PROTOCOL_VERSION,
 };
 use serde::Serialize;
 use std::fs;
@@ -160,6 +160,16 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             "server_action_state_off",
             enc(&ServerMsg::ActionState { id: 300, active: false, state: "WŁĄCZONY".into() }),
         ),
+        (
+            "server_sections",
+            enc(&ServerMsg::Sections(vec![
+                SectionDesc { name: "Ogólne".into(), buttons: vec![0, 1, 2] },
+                SectionDesc { name: "Przeglądarka".into(), buttons: vec![300, 7] },
+                SectionDesc { name: "Pusta".into(), buttons: vec![] },
+            ])),
+        ),
+        ("server_active_section", enc(&ServerMsg::ActiveSection(Some(1)))),
+        ("server_active_section_none", enc(&ServerMsg::ActiveSection(None))),
         ("client_notification_action", enc(&ClientMsg::NotificationAction { id: 4_000_000_001, index: 1 })),
         ("client_clear_notifications", enc(&ClientMsg::ClearNotifications)),
         (
