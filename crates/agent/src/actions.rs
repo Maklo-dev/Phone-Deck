@@ -125,8 +125,8 @@ impl Deck {
     pub fn obs_buttons(&self) -> Vec<(u16, crate::obs::ObsCmd)> {
         self.actions
             .iter()
-            .filter_map(|a| match a.run {
-                Do::Obs(cmd) => Some((a.desc.id, cmd)),
+            .filter_map(|a| match &a.run {
+                Do::Obs(cmd) => Some((a.desc.id, cmd.clone())),
                 _ => None,
             })
             .collect()
@@ -181,7 +181,8 @@ const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the pho
 # when that program is in front; `focus = true` on a hotkey brings that program to the front
 # first. `media` (playpause, next, prev, stop, shuffle, repeat) and `volume` (up, down, mute)
 # act on the app without bringing it up. `obs` (record, pause, stream, replaybuffer, replay,
-# virtualcam, mic, scene N) talks to OBS through its WebSocket server. Example:
+# virtualcam, mic, "mute NAME" for any of OBS's sources, scene N, audio N) talks to OBS through
+# its WebSocket server. Example:
 #
 # [[section]]
 # name = "VS Code"
@@ -419,7 +420,7 @@ pub fn run(a: &Action) -> Result<(), String> {
         Do::Launch { target, args } => launch(&expand_env(target), &expand_env(args)),
         Do::Media { cmd, apps } => crate::media::command(*cmd, apps),
         Do::AppVolume { apps, step } => crate::audio::app_volume(apps, *step),
-        Do::Obs(cmd) => crate::obs::press(*cmd),
+        Do::Obs(cmd) => crate::obs::press(cmd),
         Do::Power(p) => power(*p),
         // The new state reaches the phone through mic::watch, like a change made on the PC.
         Do::MicToggle => crate::mic::toggle().map(|_| ()),

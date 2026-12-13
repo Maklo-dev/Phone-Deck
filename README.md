@@ -24,8 +24,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Deck buttons: media and volume keys, hotkeys and launchers from `deck.toml`
 - [x] Power buttons: lock, sleep, restart and shut down the PC from the phone, with a confirming tap
 - [x] Microphone mute button that shows the state live, whether it is changed on the phone or the PC
-- [x] OBS through its WebSocket server: recording, streaming, replay buffer, OBS's microphone and
-  scenes named after OBS's own, all shown live
+- [x] OBS through its WebSocket server: recording and streaming with their time, replay buffer,
+  scenes named after OBS's own and a mute button for each of its sources with sound, all shown live
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
 - [x] Windows notifications on the phone (needs package identity: [packaging/](packaging/README.md))
 - [x] Notification actions: open the app on the PC, copy a one-time code or the text to the PC
@@ -73,6 +73,10 @@ Framing is `u32 LE length + postcard body`.
 13. Agent sends `ActionLabel { id, label }` when a button's label changes on the PC: an OBS scene
    slot takes the name of the scene, and an empty label hides the button (a slot without a scene,
    or OBS out of reach). Added without a version bump.
+14. Agent sends `ActionClock { id, clock: Option<Clock { elapsed_ms, running }> }` when a clock
+   after a button's state starts, stops or pauses (OBS recording and stream time). The phone keeps
+   a running one ticking itself, so a long recording costs no message per second. Added without a
+   version bump.
 
 `Hello` carries `PROTOCOL_VERSION` (now 3: the `Power` kind and `confirm` changed `ActionDesc`). It
 is bumped on every change that is not purely additive, and the phone refuses an agent with another
@@ -266,7 +270,7 @@ without losing the PC, start the agent with `--power-dry-run`: they then only wr
 #### Tabs for apps
 
 The deck has a tab per app above the buttons: *Ogólne* (the built-ins and the `[[button]]`s of
-`deck.toml`), then Discord, Przeglądarka, Steam, OBS, DaVinci, Spotify and Windows, which come
+`deck.toml`), then Discord, Przeglądarka, Steam, OBS, OBS dźwięk, DaVinci, Spotify and Windows, which come
 with the agent (`crates/agent/src/sections.toml`), then tabs of your own. When an app with a tab
 comes to the front on the PC, its tab opens on the phone by itself (a WinEvent hook on the
 foreground window: Windows calls the agent on every change, nothing is polled); a tap opens any
@@ -281,7 +285,7 @@ A button does one of these things, chosen to disturb the PC as little as possibl
 | `media` | `playpause`, `next`, `prev`, `stop`, `shuffle`, `repeat` for the app's own media session, without bringing it up | Spotify |
 | `volume` | `up`, `down` (by 10 %) or `mute` of the app's slider in the Windows mixer | Discord, Spotify |
 | `launch` | a program, file, folder or URL, `%VARIABLES%` allowed | Steam (`steam://open/games`), opening apps |
-| `obs` | `record`, `pause`, `stream`, `replaybuffer`, `replay`, `virtualcam`, `mic`, `scene N` through OBS's WebSocket server ([below](#obs)) | OBS |
+| `obs` | `record`, `pause`, `stream`, `replaybuffer`, `replay`, `virtualcam`, `mic`, `mute NAME`, `scene N`, `audio N` through OBS's WebSocket server ([below](#obs)) | OBS |
 
 Discord reacts to keys only while it is in front, unless a shortcut is set as global in it. Its
 buttons send F13 and F14, which no keyboard has, so they never clash with anything: bind them once
@@ -289,7 +293,7 @@ in Discord (Ustawienia → Skróty klawiszowe: F13 Przełącz wyciszenie, F14 Pr
 dźwięku) by recording a shortcut there and pressing the button on the phone.
 
 In `deck.toml`, `hide = ["obs", "davinci"]` hides built-in tabs (ids: `discord`, `browser`,
-`steam`, `obs`, `davinci`, `spotify`, `windows`) and a tab of your own is a `[[section]]`:
+`steam`, `obs`, `obs-audio`, `davinci`, `spotify`, `windows`) and a tab of your own is a `[[section]]`:
 
 ```toml
 [[section]]
@@ -319,26 +323,36 @@ password = "..."
 
 | Button | Does | Shows |
 |---|---|---|
-| Nagrywanie | start or stop recording | *NAGRYWA* or *PAUZA* (white outline), *WYŁĄCZONE* |
+| Nagrywanie | start or stop recording | *NAGRYWA 12:34* or *PAUZA 12:34* (white outline), *WYŁĄCZONE* |
 | Pauza | pause or resume the recording | *WSTRZYMANE* (outlined), *NIE NAGRYWA* |
-| Transmisja | start or stop streaming, after a confirming tap | *NA ŻYWO* (outlined), *WYŁĄCZONA* |
+| Transmisja | start or stop streaming, after a confirming tap | *NA ŻYWO 1:02:03* (outlined), *ŁĄCZENIE* while OBS reconnects, *WYŁĄCZONA* |
 | Mikrofon | mute OBS's microphone: Mic/Aux from OBS's audio settings, or without one the first *Przechwytywanie wejścia dźwięku* source. Silent in the recording and the stream, not for other apps | *WYCISZONY* (outlined), *WŁĄCZONY*, *BRAK* |
 | Nagrywanie powtórek | start or stop the replay buffer | *WŁĄCZONE* (outlined), *WYŁĄCZONE*, *NIEDOSTĘPNE* when OBS has it off in its settings |
 | Zapisz powtórkę | save the replay buffer | *GOTOWE*, *WYŁĄCZONE* |
 | Scena 1 to 8 | switch to that scene | the scene's name as the label, *NA EKRANIE* (outlined) on the one in the program |
 
 Scene slots follow OBS's list from the top and take its names: add, rename or reorder scenes in
-OBS and the phone follows; slots without a scene are hidden. With OBS out of reach every button
-says why (*OBS ZAMKNIĘTY*, *WŁĄCZ WEBSOCKET*, *ZŁE HASŁO*) and a press tells where to fix it.
-`virtualcam` (the virtual camera) is there for buttons of your own.
+OBS and the phone follows; slots without a scene are hidden. The time of a recording or a stream
+is OBS's own (a pause stops it), sent when it starts, pauses or stops; the phone ticks it. With
+OBS out of reach every button says why (*OBS ZAMKNIĘTY*, *WŁĄCZ WEBSOCKET*, *ZŁE HASŁO*) and a
+press tells where to fix it.
+
+The *OBS dźwięk* tab is OBS's audio mixer as buttons: a slot per source with sound, in OBS's
+order and with its name (*WYCISZONY* outlined, *WŁĄCZONY*); a tap mutes or unmutes it in what OBS
+records and streams. Sources without sound (images, text) are skipped, and like in OBS's mixer
+so are browsers without *Control audio via OBS* and window or game captures without *Capture
+audio*; empty slots are hidden. Sources added, renamed, removed or switched in OBS show up at once. A button for one source, in any tab, is
+`obs = "mute Discord"` (the name as in OBS, case included). `virtualcam` (the virtual camera) is
+there for buttons of your own too.
 
 The agent connects only during a phone session and only when the deck has OBS buttons. OBS pushes
 every change as an event, so nothing is polled while it runs; while it is closed the agent tries a
 localhost connect every 5 s, and a press tries at once. A refused password is tried again only
 once it changes or a button is pressed, so OBS's log does not fill with failed logins. The
 WebSocket client is under 200 lines over std `TcpStream` (`ws.rs`), with SHA-256 from Windows
-(CNG) for the login: the only new dependency is `serde_json`. To try the deck without OBS, run a fake one on port 4466 with the password `test`
-(`cargo test -p deck-agent fake_obs_for_a_phone -- --ignored`) and point `[obs]` at it.
+(CNG) for the login: the only new dependency is `serde_json`. To try the deck without OBS, run a
+fake one on port 4466 with the password `test` and point `[obs]` at it:
+`cargo test -p deck-agent fake_obs_for_a_phone -- --ignored`.
 
 ### Look: monochrome for an always-on OLED
 

@@ -610,6 +610,12 @@ class MainActivity : Activity(), AgentClient.Listener {
         runOnUiThread { deck.setLabel(id, label) }
     }
 
+    override fun onActionClock(id: Int, clock: Clock?) {
+        // Taken now, on the network thread: the UI thread may run it a moment later.
+        val at = SystemClock.uptimeMillis()
+        runOnUiThread { deck.setClock(id, clock, at) }
+    }
+
     override fun onActionDone(done: ServerMsg.ActionDone) {
         runOnUiThread {
             deck.showResult(done.id, done.ok)

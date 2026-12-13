@@ -10,6 +10,7 @@ import android.os.SystemClock
 import android.view.HapticFeedbackConstants
 import android.view.MotionEvent
 import android.view.View
+import java.util.Locale
 
 /**
  * Grid of deck buttons received from the agent, monochrome: dim outlines on
@@ -25,7 +26,8 @@ import android.view.View
  * under its label, and an active one gets a white outline: an outline rather than
  * a white fill, because a muted microphone can stay on screen for hours (burn-in).
  * The PC can also rename a button (an OBS scene slot takes the scene's name) or
- * hide it with an empty label (a slot without a scene).
+ * hide it with an empty label (a slot without a scene), and put a clock after the
+ * state (OBS recording time), which ticks here: no message from the PC per second.
  *
  * The agent groups buttons into sections: "Ogólne" and one per app (Discord,
  * the browser, OBS...). They are tabs above the grid; the tab of the app in
@@ -63,6 +65,15 @@ class DeckView(context: Context) : View(context) {
     /** Labels the agent changed since (OBS scene slots), by button id; "" hides the button. */
     private val labels = HashMap<Int, String>()
 
+    /** A clock from the agent and when it arrived (uptime): a running one goes on from there. */
+    private class Ticking(val clock: Clock, val at: Long)
+
+    /** Clocks after the state text (OBS recording and stream time), by button id. */
+    private val clocks = HashMap<Int, Ticking>()
+
+    /** Redraws when a shown clock reaches its next second: one pending at a time. */
+    private val tick = Runnable { invalidate() }
+
     private val dp = resources.displayMetrics.density
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -98,6 +109,7 @@ class DeckView(context: Context) : View(context) {
         armed = -1
         states.clear()
         labels.clear()
+        clocks.clear()
         layoutCells()
         invalidate()
     }
@@ -134,6 +146,20 @@ class DeckView(context: Context) : View(context) {
     }
 
     private fun labelOf(b: ActionDesc) = labels[b.id] ?: b.label
+
+    /** A clock for button [id] that the agent sent at uptime [at]; null removes it. */
+    fun setClock(id: Int, clock: Clock?, at: Long) {
+        if (clock == null) clocks.remove(id) else clocks[id] = Ticking(clock, at)
+        invalidate()
+    }
+
+    private fun elapsed(t: Ticking, now: Long): Long =
+        t.clock.elapsedMs + if (t.clock.running) (now - t.at).coerceAtLeast(0) else 0
+
+    override fun onDetachedFromWindow() {
+        removeCallbacks(tick)
+        super.onDetachedFromWindow()
+    }
 
     fun showResult(id: Int, ok: Boolean) {
         flashOk[id] = ok
@@ -236,6 +262,7 @@ class DeckView(context: Context) : View(context) {
         drawTabs(c)
         val now = SystemClock.uptimeMillis()
         val radius = 12 * dp
+        var nextTick = Long.MAX_VALUE
         for ((i, b) in buttons.withIndex()) {
             val r = cells.getOrNull(i) ?: continue
             val asking = b.id == armed && now - armedAt < CONFIRM_MS
@@ -260,13 +287,24 @@ class DeckView(context: Context) : View(context) {
                     }
                     caption.textSize = (10 * dp).coerceAtMost(r.height() * 0.12f)
                     drawLabel(c, labelOf(b), r)
-                    c.drawText(st?.text ?: kindName(b.kind), r.centerX(), r.bottom - r.height() * 0.12f, caption)
+                    var text = st?.text ?: kindName(b.kind)
+                    clocks[b.id]?.let { t ->
+                        val ms = elapsed(t, now)
+                        text = if (text.isEmpty()) clockText(ms) else "$text ${clockText(ms)}"
+                        if (t.clock.running) nextTick = minOf(nextTick, 1000 - ms % 1000)
+                    }
+                    c.drawText(text, r.centerX(), r.bottom - r.height() * 0.12f, caption)
                 }
             }
         }
+        removeCallbacks(tick)
+        if (nextTick != Long.MAX_VALUE) postDelayed(tick, nextTick + 5)
     }
 
-    /** One line if it fits, else split at the space nearest the middle; shrink to fit either way. */
+    /**
+     * One line if it fits, else two, split at the space that gives the narrower pair; shrink to
+     * fit either way, and cut with "…" what still does not fit (long OBS source names).
+     */
     private fun drawLabel(c: Canvas, text: String, r: RectF) {
         val maxW = r.width() - 20 * dp
         label.textSize = (18 * dp).coerceAtMost(r.height() * 0.22f)
@@ -275,18 +313,27 @@ class DeckView(context: Context) : View(context) {
             c.drawText(text, r.centerX(), cy + label.textSize / 3, label)
             return
         }
-        val mid = text.length / 2
-        val split = (text.indices).filter { text[it] == ' ' }.minByOrNull { kotlin.math.abs(it - mid) }
+        val split = text.indices.filter { text[it] == ' ' }
+            .minByOrNull { maxOf(label.measureText(text, 0, it), label.measureText(text, it + 1, text.length)) }
         if (split != null) {
             val a = text.substring(0, split)
             val b = text.substring(split + 1)
             while (label.textSize > 10 * dp && maxOf(label.measureText(a), label.measureText(b)) > maxW) label.textSize -= dp
-            c.drawText(a, r.centerX(), cy - label.textSize * 0.15f, label)
-            c.drawText(b, r.centerX(), cy + label.textSize * 0.95f, label)
+            c.drawText(cut(a, maxW), r.centerX(), cy - label.textSize * 0.15f, label)
+            c.drawText(cut(b, maxW), r.centerX(), cy + label.textSize * 0.95f, label)
         } else {
             while (label.textSize > 10 * dp && label.measureText(text) > maxW) label.textSize -= dp
-            c.drawText(text, r.centerX(), cy + label.textSize / 3, label)
+            c.drawText(cut(text, maxW), r.centerX(), cy + label.textSize / 3, label)
         }
+    }
+
+    /** [text] as it is if it fits in [maxW] at the label's size, else its start and "…". */
+    private fun cut(text: String, maxW: Float): String {
+        if (label.measureText(text) <= maxW) return text
+        val room = maxW - label.measureText("…")
+        var n = text.length
+        while (n > 1 && label.measureText(text, 0, n) > room) n--
+        return text.substring(0, n).trimEnd() + "…"
     }
 
     /** Power row: one line, grey rather than white, since these are rarely needed. */
@@ -384,6 +431,16 @@ class DeckView(context: Context) : View(context) {
         /** In dp: the tab row's height and the space around a tab's name. */
         const val TAB_H = 36f
         const val TAB_PAD = 14f
+
+        /** 0:07, 12:34, 1:02:03. */
+        fun clockText(ms: Long): String {
+            val s = ms / 1000
+            return if (s >= 3600) {
+                String.format(Locale.ROOT, "%d:%02d:%02d", s / 3600, s / 60 % 60, s % 60)
+            } else {
+                String.format(Locale.ROOT, "%d:%02d", s / 60, s % 60)
+            }
+        }
 
         fun kindName(k: ActionKind) = when (k) {
             ActionKind.Media -> "MULTIMEDIA"

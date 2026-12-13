@@ -89,6 +89,10 @@ object Proto {
             10 -> ServerMsg.Sections(List(r.int()) { SectionDesc(name = r.string(), buttons = List(r.int()) { r.int() }) })
             11 -> ServerMsg.ActiveSection(if (!r.bool()) null else r.int())
             12 -> ServerMsg.ActionLabel(id = r.int(), label = r.string())
+            13 -> ServerMsg.ActionClock(
+                id = r.int(),
+                clock = if (!r.bool()) null else Clock(elapsedMs = r.varint(), running = r.bool()),
+            )
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
@@ -277,6 +281,9 @@ sealed interface ServerMsg {
     /** Deck button [id] has a new label (e.g. an OBS scene slot); an empty one hides the button. */
     data class ActionLabel(val id: Int, val label: String) : ServerMsg
 
+    /** A clock after button [id]'s state text (OBS recording time); null removes it. */
+    data class ActionClock(val id: Int, val clock: Clock?) : ServerMsg
+
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg
 }
@@ -300,6 +307,9 @@ enum class ActionKind { Media, Volume, Hotkey, Launch, Power }
 
 /** A deck tab and its buttons' ids, in order. */
 data class SectionDesc(val name: String, val buttons: List<Int>)
+
+/** [elapsedMs] on the clock when the agent sent it; a running clock goes on from there. */
+data class Clock(val elapsedMs: Long, val running: Boolean)
 
 /** [confirm]: ask for a second tap before sending (sleep, restart, shutdown). */
 data class ActionDesc(val id: Int, val label: String, val kind: ActionKind, val confirm: Boolean = false)

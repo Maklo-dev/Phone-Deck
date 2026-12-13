@@ -88,12 +88,23 @@ pub enum ServerMsg {
     /// A deck button's label changed on the PC, e.g. a scene slot now named after
     /// the scene in OBS. An empty label hides the button until it gets one again.
     ActionLabel { id: u16, label: String },
+    /// A clock after a button's state text, e.g. "NAGRYWA 12:34" while OBS records.
+    /// The phone keeps a running one ticking by itself; `None` removes it.
+    ActionClock { id: u16, clock: Option<Clock> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct SectionDesc {
     pub name: String,
     pub buttons: Vec<u16>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Clock {
+    /// Time on the clock when the message was sent.
+    pub elapsed_ms: u32,
+    /// False: stopped at `elapsed_ms` (a paused recording).
+    pub running: bool,
 }
 
 /// The network adapter that can wake the PC (onboard or PCIe, never USB or virtual).

@@ -122,6 +122,13 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun actionClock() {
+        assertEquals(ServerMsg.ActionClock(5, Clock(3_723_000, true)), decode("server_action_clock"))
+        assertEquals(ServerMsg.ActionClock(300, Clock(59_999, false)), decode("server_action_clock_stopped"))
+        assertEquals(ServerMsg.ActionClock(5, null), decode("server_action_clock_none"))
+    }
+
+    @Test
     fun wake() {
         assertEquals(
             ServerMsg.Wake(

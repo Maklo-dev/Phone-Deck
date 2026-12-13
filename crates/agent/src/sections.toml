@@ -162,6 +162,63 @@ obs = "scene 7"
 label = "Scena 8"
 obs = "scene 8"
 
+# OBS's sources with sound (its audio mixer), in OBS's order: a tap mutes or unmutes one in what
+# OBS records and streams. Slots take the sources' names; slots without a source are hidden. Like
+# OBS's mixer, browsers without "Control audio via OBS" and window or game captures without
+# "Capture audio" are left out. A source by name, anywhere:  obs = "mute Discord".
+[[section]]
+id = "obs-audio"
+name = "OBS dźwięk"
+
+[[section.button]]
+label = "Dźwięk 1"
+obs = "audio 1"
+[[section.button]]
+label = "Dźwięk 2"
+obs = "audio 2"
+[[section.button]]
+label = "Dźwięk 3"
+obs = "audio 3"
+[[section.button]]
+label = "Dźwięk 4"
+obs = "audio 4"
+[[section.button]]
+label = "Dźwięk 5"
+obs = "audio 5"
+[[section.button]]
+label = "Dźwięk 6"
+obs = "audio 6"
+[[section.button]]
+label = "Dźwięk 7"
+obs = "audio 7"
+[[section.button]]
+label = "Dźwięk 8"
+obs = "audio 8"
+[[section.button]]
+label = "Dźwięk 9"
+obs = "audio 9"
+[[section.button]]
+label = "Dźwięk 10"
+obs = "audio 10"
+[[section.button]]
+label = "Dźwięk 11"
+obs = "audio 11"
+[[section.button]]
+label = "Dźwięk 12"
+obs = "audio 12"
+[[section.button]]
+label = "Dźwięk 13"
+obs = "audio 13"
+[[section.button]]
+label = "Dźwięk 14"
+obs = "audio 14"
+[[section.button]]
+label = "Dźwięk 15"
+obs = "audio 15"
+[[section.button]]
+label = "Dźwięk 16"
+obs = "audio 16"
+
 [[section]]
 id = "davinci"
 name = "DaVinci"
