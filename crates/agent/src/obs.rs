@@ -32,7 +32,8 @@ pub enum ObsCmd {
     /// Saves the replay buffer ("Zapisz powtórkę").
     Replay,
     VirtualCam,
-    /// OBS's own microphone (Mic/Aux), muted only in what OBS records and streams.
+    /// OBS's own microphone, muted only in what OBS records and streams: Mic/Aux from
+    /// OBS's audio settings or, without one, the first "Audio Input Capture" source.
     Mic,
     /// The n-th scene of OBS's list, from the top, 1-based.
     Scene(u8),
@@ -171,7 +172,9 @@ fn request_for(cmd: ObsCmd, st: &State) -> Result<(&'static str, Value, Option<&
         }
         ObsCmd::Mic => match &st.mic {
             Some(name) => ("ToggleInputMute", json!({ "inputName": name }), None),
-            None => return Err("OBS nie ma mikrofonu (Ustawienia > Dźwięk > Mikrofon/dodatkowe urządzenie audio)".into()),
+            None => {
+                return Err("OBS nie ma mikrofonu: ani w Ustawienia > Dźwięk, ani źródła Przechwytywanie wejścia dźwięku".into())
+            }
         },
         ObsCmd::Scene(n) => match st.scenes.get(n as usize - 1) {
             Some(name) => ("SetCurrentProgramScene", json!({ "sceneName": name }), None),
@@ -430,7 +433,14 @@ fn handle(msg: &Value, link: &Link) -> Vec<FollowUp> {
                     let _ = tx.send(if ok { Ok(()) } else { Err(refusal(status)) });
                 }
             } else {
-                apply_answer(&mut link.state.lock().unwrap(), id, ok, &d["responseData"], &mut more);
+                let mut st = link.state.lock().unwrap();
+                let mic = st.mic.clone();
+                apply_answer(&mut st, id, ok, &d["responseData"], &mut more);
+                if st.mic != mic {
+                    if let Some(m) = &st.mic {
+                        log!("obs: the microphone button mutes OBS's '{m}'");
+                    }
+                }
             }
         }
         Some(5) => {
@@ -464,6 +474,18 @@ fn apply_answer(st: &mut State, id: &str, ok: bool, data: &Value, more: &mut Vec
         "s-special" if ok => {
             st.mic = data["mic1"].as_str().filter(|m| !m.is_empty()).map(String::from);
             st.mic_muted = false;
+            match &st.mic {
+                Some(mic) => more.push(("GetInputMute", "s-mic", json!({ "inputName": mic }))),
+                // No Mic/Aux in OBS's audio settings: many put an Audio Input Capture source in their scenes instead.
+                None => more.push(("GetInputList", "s-inputs", json!({}))),
+            }
+        }
+        "s-inputs" if ok => {
+            let capture = |i: &&Value| {
+                i["unversionedInputKind"] == "wasapi_input_capture" || i["inputKind"] == "wasapi_input_capture"
+            };
+            let first = data["inputs"].as_array().and_then(|a| a.iter().find(capture));
+            st.mic = first.and_then(|i| i["inputName"].as_str()).map(String::from);
             if let Some(mic) = &st.mic {
                 more.push(("GetInputMute", "s-mic", json!({ "inputName": mic })));
             }
@@ -697,6 +719,27 @@ mod tests {
         assert!(more.is_empty());
         apply_event(&mut st, "InputCreated", &json!({ "inputName": "Mikrofon/Aux" }), &mut more);
         assert_eq!(more.len(), 1, "asks OBS which input is the microphone now");
+    }
+
+    #[test]
+    fn without_mic_aux_the_first_audio_input_capture_is_the_microphone() {
+        let mut st = State::default();
+        let mut more = Vec::new();
+        apply_answer(&mut st, "s-special", true, &json!({ "desktop1": "Pulpit", "mic1": null }), &mut more);
+        assert_eq!(st.mic, None);
+        assert_eq!(more.pop().map(|(kind, id, _)| (kind, id)), Some(("GetInputList", "s-inputs")));
+        let inputs = json!({ "inputs": [
+            { "inputName": "Discord", "inputKind": "wasapi_process_output_capture", "unversionedInputKind": "wasapi_process_output_capture" },
+            { "inputName": "Mic", "inputKind": "wasapi_input_capture", "unversionedInputKind": "wasapi_input_capture" },
+            { "inputName": "Mic Quest2", "inputKind": "wasapi_input_capture", "unversionedInputKind": "wasapi_input_capture" }
+        ] });
+        apply_answer(&mut st, "s-inputs", true, &inputs, &mut more);
+        assert_eq!(st.mic.as_deref(), Some("Mic"));
+        assert_eq!(more.pop().map(|(kind, _, data)| (kind, data)), Some(("GetInputMute", json!({ "inputName": "Mic" }))));
+        // Without any, the button says so.
+        apply_answer(&mut st, "s-inputs", true, &json!({ "inputs": [] }), &mut more);
+        assert_eq!(st.mic, None);
+        assert!(more.is_empty());
     }
 
     /// A stand-in for OBS: obs-websocket's handshake with a password, the requests

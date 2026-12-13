@@ -130,7 +130,7 @@ obs = "stream"
 confirm = true    # going live (or off air) by a stray tap would hurt
 [[section.button]]
 label = "Mikrofon"
-obs = "mic"       # OBS's Mic/Aux: muted in the recording and the stream only
+obs = "mic"       # OBS's Mic/Aux, or its first Audio Input Capture: muted in OBS only
 [[section.button]]
 label = "Nagrywanie powtórek"
 obs = "replaybuffer"

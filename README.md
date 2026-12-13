@@ -322,7 +322,7 @@ password = "..."
 | Nagrywanie | start or stop recording | *NAGRYWA* or *PAUZA* (white outline), *WYŁĄCZONE* |
 | Pauza | pause or resume the recording | *WSTRZYMANE* (outlined), *NIE NAGRYWA* |
 | Transmisja | start or stop streaming, after a confirming tap | *NA ŻYWO* (outlined), *WYŁĄCZONA* |
-| Mikrofon | mute OBS's Mic/Aux: silent in the recording and the stream, not for other apps | *WYCISZONY* (outlined), *WŁĄCZONY* |
+| Mikrofon | mute OBS's microphone: Mic/Aux from OBS's audio settings, or without one the first *Przechwytywanie wejścia dźwięku* source. Silent in the recording and the stream, not for other apps | *WYCISZONY* (outlined), *WŁĄCZONY*, *BRAK* |
 | Nagrywanie powtórek | start or stop the replay buffer | *WŁĄCZONE* (outlined), *WYŁĄCZONE*, *NIEDOSTĘPNE* when OBS has it off in its settings |
 | Zapisz powtórkę | save the replay buffer | *GOTOWE*, *WYŁĄCZONE* |
 | Scena 1 to 8 | switch to that scene | the scene's name as the label, *NA EKRANIE* (outlined) on the one in the program |
