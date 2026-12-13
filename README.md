@@ -274,7 +274,9 @@ The deck has a tab per app above the buttons: *Ogólne* (the built-ins and the `
 with the agent (`crates/agent/src/sections.toml`), then tabs of your own. When an app with a tab
 comes to the front on the PC, its tab opens on the phone by itself (a WinEvent hook on the
 foreground window: Windows calls the agent on every change, nothing is polled); a tap opens any
-tab, and an app without a tab leaves the open one alone. The power row stays in every tab.
+tab, and an app without a tab leaves the open one alone. The power row stays in every tab. The
+*now playing* card above the buttons stays only on tabs with media buttons (Ogólne, Spotify); on
+the others (OBS, DaVinci...) the buttons get its room, a third row on a phone in landscape.
 
 A button does one of these things, chosen to disturb the PC as little as possible:
 
@@ -337,8 +339,8 @@ is OBS's own (a pause stops it), sent when it starts, pauses or stops; the phone
 OBS out of reach every button says why (*OBS ZAMKNIĘTY*, *WŁĄCZ WEBSOCKET*, *ZŁE HASŁO*) and a
 press tells where to fix it.
 
-The *OBS dźwięk* tab is OBS's audio mixer as buttons: a slot per source with sound, in OBS's
-order and with its name (*WYCISZONY* outlined, *WŁĄCZONY*); a tap mutes or unmutes it in what OBS
+The *OBS dźwięk* tab is OBS's audio mixer as buttons: up to 20 slots, one per source with sound,
+in OBS's order and with its name (*WYCISZONY* outlined, *WŁĄCZONY*); a tap mutes or unmutes it in what OBS
 records and streams. Sources without sound (images, text) are skipped, and like in OBS's mixer
 so are browsers without *Control audio via OBS* and window or game captures without *Capture
 audio*; empty slots are hidden. Sources added, renamed, removed or switched in OBS show up at once. A button for one source, in any tab, is
@@ -381,7 +383,8 @@ The phone sits on the PC all day with the screen on, so the UI is built around O
   by the volume OSD): app, title, artist, play state, position and length. The agent hooks the
   session's events and sleeps until Windows reports a change; while a track plays the phone
   advances the progress bar itself, so nothing is sent every second. App ids are turned into the
-  Start-menu name (`1758567194` -> "Przeglądarka Opera GX").
+  Start-menu name (`1758567194` -> "Przeglądarka Opera GX"). On the deck page the card shows above
+  tabs with media buttons only.
 - **Mixer**: master volume of the default output and every app with an audio session, each with
   a slider and mute. The phone asks every 2 s and only while the page is open; the default device
   is looked up on each call, so switching to headphones just works.

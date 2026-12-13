@@ -218,6 +218,18 @@ obs = "audio 15"
 [[section.button]]
 label = "Dźwięk 16"
 obs = "audio 16"
+[[section.button]]
+label = "Dźwięk 17"
+obs = "audio 17"
+[[section.button]]
+label = "Dźwięk 18"
+obs = "audio 18"
+[[section.button]]
+label = "Dźwięk 19"
+obs = "audio 19"
+[[section.button]]
+label = "Dźwięk 20"
+obs = "audio 20"
 
 [[section]]
 id = "davinci"

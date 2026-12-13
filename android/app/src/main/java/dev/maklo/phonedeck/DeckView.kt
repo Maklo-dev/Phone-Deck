@@ -32,11 +32,20 @@ import java.util.Locale
  * The agent groups buttons into sections: "Ogólne" and one per app (Discord,
  * the browser, OBS...). They are tabs above the grid; the tab of the app in
  * front on the PC opens by itself, and a tap opens any other. The power row
- * stays in every tab.
+ * stays in every tab. Only tabs with media buttons keep the "now playing" card
+ * above the deck (see [onMediaTab]); the others use that room for buttons.
  */
 class DeckView(context: Context) : View(context) {
 
     var onPress: (Int) -> Unit = {}
+
+    /**
+     * Whether the open tab has media buttons (play, next...): "Ogólne" and Spotify do,
+     * OBS or DaVinci do not. The page shows what is playing only then, and gives its
+     * room to the buttons otherwise. Called when that changes.
+     */
+    var onMediaTab: (Boolean) -> Unit = {}
+    private var mediaTab: Boolean? = null
 
     private var buttons: List<ActionDesc> = emptyList()
 
@@ -111,6 +120,7 @@ class DeckView(context: Context) : View(context) {
         labels.clear()
         clocks.clear()
         layoutCells()
+        reportMediaTab()
         invalidate()
     }
 
@@ -119,6 +129,7 @@ class DeckView(context: Context) : View(context) {
         sections = list
         if (current !in list.indices) current = 0
         layoutCells()
+        reportMediaTab()
         invalidate()
     }
 
@@ -128,7 +139,17 @@ class DeckView(context: Context) : View(context) {
         current = index
         armed = -1
         layoutCells()
+        reportMediaTab()
         invalidate()
+    }
+
+    /** Without tabs (an older agent) every button is shown, the media ones too. */
+    private fun reportMediaTab() {
+        val media = sections.isEmpty() || shownMain().any { buttons[it].kind == ActionKind.Media }
+        if (media != mediaTab) {
+            mediaTab = media
+            onMediaTab(media)
+        }
     }
 
     fun setState(id: Int, active: Boolean, text: String) {
@@ -381,6 +402,7 @@ class DeckView(context: Context) : View(context) {
                         armed = -1
                         performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY)
                         layoutCells()
+                        reportMediaTab()
                     }
                     downTab = -1
                     invalidate()

@@ -209,8 +209,12 @@ class MainActivity : Activity(), AgentClient.Listener {
             setOnClickListener { cycleWindow() }
         }
         styleWindows(charts.windowIndex)
-        deck = DeckView(this).apply { onPress = { id -> client.send(Proto.invoke(id)) } }
         nowPlaying = NowPlayingView(this)
+        deck = DeckView(this).apply {
+            onPress = { id -> client.send(Proto.invoke(id)) }
+            // App tabs without media buttons (OBS, DaVinci...) get the card's room for their buttons.
+            onMediaTab = { media -> nowPlaying.visibility = if (media) View.VISIBLE else View.GONE }
+        }
         val deckPage = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             addView(nowPlaying, LinearLayout.LayoutParams(-1, (88 * dp).toInt()).apply { bottomMargin = (10 * dp).toInt() })
