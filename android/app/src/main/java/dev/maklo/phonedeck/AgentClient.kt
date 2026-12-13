@@ -27,6 +27,7 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         fun onActionState(state: ServerMsg.ActionState)
         fun onSections(sections: List<SectionDesc>)
         fun onActiveSection(index: Int?)
+        fun onActionLabel(id: Int, label: String)
     }
 
     private class VersionMismatch(val agent: Int) : Exception("agent protocol v$agent")
@@ -113,6 +114,7 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.ActionState -> listener.onActionState(msg)
                             is ServerMsg.Sections -> listener.onSections(msg.sections)
                             is ServerMsg.ActiveSection -> listener.onActiveSection(msg.index)
+                            is ServerMsg.ActionLabel -> listener.onActionLabel(msg.id, msg.label)
                             is ServerMsg.Unknown -> {}
                         }
                     }

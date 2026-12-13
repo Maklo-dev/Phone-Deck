@@ -43,6 +43,8 @@ pub enum Do {
     Media { cmd: MediaCmd, apps: Vec<String> },
     /// One app's slider in the Windows volume mixer.
     AppVolume { apps: Vec<String>, step: VolStep },
+    /// OBS Studio through obs-websocket (see obs.rs).
+    Obs(crate::obs::ObsCmd),
     /// Lock, sleep, restart or shut down the PC (built-in only).
     Power(Power),
     /// Mute or unmute the default microphone (built-in; its state is shown live, see mic.rs).
@@ -99,6 +101,8 @@ pub struct Section {
 pub struct Deck {
     pub actions: Vec<Action>,
     pub sections: Vec<Section>,
+    /// deck.toml's `[obs]`: only for an OBS whose config is not where OBS keeps it.
+    pub obs: crate::obs::ObsConfig,
 }
 
 impl Deck {
@@ -115,6 +119,17 @@ impl Deck {
     /// The apps of each section, for following the app in front (focus::watch).
     pub fn section_apps(&self) -> Vec<Vec<String>> {
         self.sections.iter().map(|s| s.apps.clone()).collect()
+    }
+
+    /// The OBS buttons, whose state obs::watch keeps up to date.
+    pub fn obs_buttons(&self) -> Vec<(u16, crate::obs::ObsCmd)> {
+        self.actions
+            .iter()
+            .filter_map(|a| match a.run {
+                Do::Obs(cmd) => Some((a.desc.id, cmd)),
+                _ => None,
+            })
+            .collect()
     }
 
     fn add(&mut self, label: &str, kind: ActionKind, confirm: bool, run: Do, section: Option<u16>) {
@@ -165,7 +180,8 @@ const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the pho
 # A tab of your own: buttons in [[section.button]] tables under it. `app` makes the tab open
 # when that program is in front; `focus = true` on a hotkey brings that program to the front
 # first. `media` (playpause, next, prev, stop, shuffle, repeat) and `volume` (up, down, mute)
-# act on the app without bringing it up. Example:
+# act on the app without bringing it up. `obs` (record, pause, stream, replaybuffer, replay,
+# virtualcam, mic, scene N) talks to OBS through its WebSocket server. Example:
 #
 # [[section]]
 # name = "VS Code"
@@ -174,6 +190,13 @@ const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the pho
 # label = "Polecenia"
 # hotkey = "ctrl+shift+p"
 # focus = true
+
+# OBS buttons need OBS's WebSocket server on (OBS: Narzędzia > Ustawienia serwera WebSocket).
+# The agent reads its port and password from OBS's settings; only for an OBS that keeps them
+# elsewhere (a portable one), uncomment and fill in:
+# [obs]
+# port = 4455
+# password = "..."
 
 [[button]]
 label = "Menedżer zadań"
@@ -203,6 +226,13 @@ struct DeckFile {
     button: Vec<ButtonCfg>,
     #[serde(default)]
     section: Vec<SectionCfg>,
+    obs: Option<ObsCfg>,
+}
+
+#[derive(Deserialize)]
+struct ObsCfg {
+    port: Option<u16>,
+    password: Option<String>,
 }
 
 fn yes() -> bool {
@@ -228,6 +258,7 @@ struct ButtonCfg {
     launch: Option<String>,
     media: Option<String>,
     volume: Option<String>,
+    obs: Option<String>,
     #[serde(default)]
     args: String,
     #[serde(default)]
@@ -244,45 +275,48 @@ fn app_names(app: &[String]) -> Vec<String> {
 
 /// What a button from a file does, for a section named `name` with `apps`.
 fn button_action(b: &ButtonCfg, name: &str, apps: &[String]) -> Result<(ActionKind, Do), String> {
-    match (&b.hotkey, &b.launch, &b.media, &b.volume) {
-        (Some(h), None, None, None) => {
-            let keys = parse_hotkey(h)?;
-            let run = if b.focus && !apps.is_empty() {
-                Do::FocusKeys { name: name.into(), apps: apps.to_vec(), keys }
-            } else {
-                Do::Keys(keys)
-            };
-            Ok((ActionKind::Hotkey, run))
-        }
-        (None, Some(target), None, None) => {
-            Ok((ActionKind::Launch, Do::Launch { target: target.clone(), args: b.args.clone() }))
-        }
-        (None, None, Some(m), None) => {
-            let cmd = match m.to_ascii_lowercase().as_str() {
-                "playpause" | "play" | "pause" => MediaCmd::PlayPause,
-                "next" => MediaCmd::Next,
-                "prev" | "previous" => MediaCmd::Prev,
-                "stop" => MediaCmd::Stop,
-                "shuffle" => MediaCmd::Shuffle,
-                "repeat" => MediaCmd::Repeat,
-                other => return Err(format!("unknown media command '{other}'")),
-            };
-            Ok((ActionKind::Media, Do::Media { cmd, apps: apps.to_vec() }))
-        }
-        (None, None, None, Some(v)) => {
-            if apps.is_empty() {
-                return Err("`volume` needs a section with `app`".into());
-            }
-            let step = match v.to_ascii_lowercase().as_str() {
-                "up" => VolStep::Up,
-                "down" => VolStep::Down,
-                "mute" => VolStep::Mute,
-                other => return Err(format!("unknown volume step '{other}' (up, down, mute)")),
-            };
-            Ok((ActionKind::Volume, Do::AppVolume { apps: apps.to_vec(), step }))
-        }
-        _ => Err("needs exactly one of `hotkey`, `launch`, `media` or `volume`".into()),
+    let given = [b.hotkey.is_some(), b.launch.is_some(), b.media.is_some(), b.volume.is_some(), b.obs.is_some()];
+    if given.iter().filter(|g| **g).count() != 1 {
+        return Err("needs exactly one of `hotkey`, `launch`, `media`, `volume` or `obs`".into());
     }
+    if let Some(h) = &b.hotkey {
+        let keys = parse_hotkey(h)?;
+        let run = if b.focus && !apps.is_empty() {
+            Do::FocusKeys { name: name.into(), apps: apps.to_vec(), keys }
+        } else {
+            Do::Keys(keys)
+        };
+        return Ok((ActionKind::Hotkey, run));
+    }
+    if let Some(target) = &b.launch {
+        return Ok((ActionKind::Launch, Do::Launch { target: target.clone(), args: b.args.clone() }));
+    }
+    if let Some(m) = &b.media {
+        let cmd = match m.to_ascii_lowercase().as_str() {
+            "playpause" | "play" | "pause" => MediaCmd::PlayPause,
+            "next" => MediaCmd::Next,
+            "prev" | "previous" => MediaCmd::Prev,
+            "stop" => MediaCmd::Stop,
+            "shuffle" => MediaCmd::Shuffle,
+            "repeat" => MediaCmd::Repeat,
+            other => return Err(format!("unknown media command '{other}'")),
+        };
+        return Ok((ActionKind::Media, Do::Media { cmd, apps: apps.to_vec() }));
+    }
+    if let Some(v) = &b.volume {
+        if apps.is_empty() {
+            return Err("`volume` needs a section with `app`".into());
+        }
+        let step = match v.to_ascii_lowercase().as_str() {
+            "up" => VolStep::Up,
+            "down" => VolStep::Down,
+            "mute" => VolStep::Mute,
+            other => return Err(format!("unknown volume step '{other}' (up, down, mute)")),
+        };
+        return Ok((ActionKind::Volume, Do::AppVolume { apps: apps.to_vec(), step }));
+    }
+    let cmd = crate::obs::parse_cmd(b.obs.as_deref().unwrap_or_default())?;
+    Ok((ActionKind::Hotkey, Do::Obs(cmd)))
 }
 
 pub fn deck_path() -> Option<PathBuf> {
@@ -293,7 +327,11 @@ pub fn deck_path() -> Option<PathBuf> {
 /// sections. Read on every phone connection, so edits apply on the next connect.
 /// Problems are logged and the bad entries skipped; the built-ins always work.
 pub fn load() -> Deck {
-    let mut deck = Deck { actions: Vec::new(), sections: vec![Section { name: "Ogólne".into(), apps: Vec::new() }] };
+    let mut deck = Deck {
+        actions: Vec::new(),
+        sections: vec![Section { name: "Ogólne".into(), apps: Vec::new() }],
+        obs: Default::default(),
+    };
     let general = Some(0);
     deck.add("⏮ Poprzedni", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PREV]), general);
     deck.add("⏯ Play/Pauza", ActionKind::Media, false, Do::Keys(vec![VK_MEDIA_PLAY_PAUSE]), general);
@@ -305,6 +343,9 @@ pub fn load() -> Deck {
     deck.add("🎤 Mikrofon", ActionKind::Volume, false, Do::MicToggle, general);
 
     let file = read_deck_file();
+    if let Some(o) = file.as_ref().and_then(|f| f.obs.as_ref()) {
+        deck.obs = crate::obs::ObsConfig { port: o.port, password: o.password.clone() };
+    }
     if let Some(f) = &file {
         for b in &f.button {
             match button_action(b, "Ogólne", &[]) {
@@ -378,6 +419,7 @@ pub fn run(a: &Action) -> Result<(), String> {
         Do::Launch { target, args } => launch(&expand_env(target), &expand_env(args)),
         Do::Media { cmd, apps } => crate::media::command(*cmd, apps),
         Do::AppVolume { apps, step } => crate::audio::app_volume(apps, *step),
+        Do::Obs(cmd) => crate::obs::press(*cmd),
         Do::Power(p) => power(*p),
         // The new state reaches the phone through mic::watch, like a change made on the PC.
         Do::MicToggle => crate::mic::toggle().map(|_| ()),
@@ -387,7 +429,7 @@ pub fn run(a: &Action) -> Result<(), String> {
 /// Whether running it may take a while (window switching, media and audio calls,
 /// ShellExecute): then it runs on a thread of its own, not on the reader thread.
 pub fn is_slow(a: &Action) -> bool {
-    matches!(a.run, Do::Launch { .. } | Do::FocusKeys { .. } | Do::Media { .. } | Do::AppVolume { .. })
+    matches!(a.run, Do::Launch { .. } | Do::FocusKeys { .. } | Do::Media { .. } | Do::AppVolume { .. } | Do::Obs(_))
 }
 
 /// "%LOCALAPPDATA%\Discord\Update.exe" -> the real path: deck.toml targets may use variables.

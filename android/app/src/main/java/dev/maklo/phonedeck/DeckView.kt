@@ -21,9 +21,11 @@ import android.view.View
  * along the bottom, apart from the rest. Buttons marked `confirm` need a second
  * tap: the first one turns the button white and asks "NA PEWNO?" for 3 s.
  *
- * A button with a live state from the PC (the microphone) shows that state under
- * its label, and an active one gets a white outline: an outline rather than a
- * white fill, because a muted microphone can stay on screen for hours (burn-in).
+ * A button with a live state from the PC (the microphone, OBS) shows that state
+ * under its label, and an active one gets a white outline: an outline rather than
+ * a white fill, because a muted microphone can stay on screen for hours (burn-in).
+ * The PC can also rename a button (an OBS scene slot takes the scene's name) or
+ * hide it with an empty label (a slot without a scene).
  *
  * The agent groups buttons into sections: "Ogólne" and one per app (Discord,
  * the browser, OBS...). They are tabs above the grid; the tab of the app in
@@ -57,6 +59,9 @@ class DeckView(context: Context) : View(context) {
 
     /** Live states by button id, from `ActionState`; reset with every new button list. */
     private val states = HashMap<Int, State>()
+
+    /** Labels the agent changed since (OBS scene slots), by button id; "" hides the button. */
+    private val labels = HashMap<Int, String>()
 
     private val dp = resources.displayMetrics.density
     private val outline = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -92,6 +97,7 @@ class DeckView(context: Context) : View(context) {
         indexById = list.withIndex().associate { it.value.id to it.index }
         armed = -1
         states.clear()
+        labels.clear()
         layoutCells()
         invalidate()
     }
@@ -118,6 +124,17 @@ class DeckView(context: Context) : View(context) {
         invalidate()
     }
 
+    /** A new label for button [id] from the agent; "" hides the button until it gets one again. */
+    fun setLabel(id: Int, text: String) {
+        val wasHidden = labels[id] == ""
+        labels[id] = text
+        if (armed == id) armed = -1
+        if (wasHidden != (text == "")) layoutCells()
+        invalidate()
+    }
+
+    private fun labelOf(b: ActionDesc) = labels[b.id] ?: b.label
+
     fun showResult(id: Int, ok: Boolean) {
         flashOk[id] = ok
         flashUntil[id] = SystemClock.uptimeMillis() + FLASH_MS
@@ -127,14 +144,14 @@ class DeckView(context: Context) : View(context) {
 
     override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) = layoutCells()
 
-    /** Buttons of the open tab, in its order, power buttons aside; all of them without tabs. */
+    /** Buttons of the open tab, in its order, power and hidden buttons aside; all of them without tabs. */
     private fun shownMain(): List<Int> {
         val main = if (sections.isEmpty()) {
             buttons.indices.toList()
         } else {
             sections[current.coerceIn(0, sections.size - 1)].buttons.mapNotNull { indexById[it] }
         }
-        return main.filter { buttons[it].kind != ActionKind.Power }
+        return main.filter { buttons[it].kind != ActionKind.Power && labels[buttons[it].id] != "" }
     }
 
     private fun layoutCells() {
@@ -229,8 +246,8 @@ class DeckView(context: Context) : View(context) {
                 c.drawRoundRect(r, radius, radius, flash)
             }
             when {
-                asking -> drawConfirm(c, b.label, r)
-                b.kind == ActionKind.Power -> drawPower(c, b.label, r, inverted)
+                asking -> drawConfirm(c, labelOf(b), r)
+                b.kind == ActionKind.Power -> drawPower(c, labelOf(b), r, inverted)
                 else -> {
                     val st = states[b.id]
                     val lit = st?.active == true && !inverted
@@ -242,7 +259,7 @@ class DeckView(context: Context) : View(context) {
                         else -> Theme.TEXT_3
                     }
                     caption.textSize = (10 * dp).coerceAtMost(r.height() * 0.12f)
-                    drawLabel(c, b.label, r)
+                    drawLabel(c, labelOf(b), r)
                     c.drawText(st?.text ?: kindName(b.kind), r.centerX(), r.bottom - r.height() * 0.12f, caption)
                 }
             }

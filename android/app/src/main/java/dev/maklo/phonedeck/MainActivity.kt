@@ -606,6 +606,10 @@ class MainActivity : Activity(), AgentClient.Listener {
         if (index != null) runOnUiThread { deck.showSection(index) }
     }
 
+    override fun onActionLabel(id: Int, label: String) {
+        runOnUiThread { deck.setLabel(id, label) }
+    }
+
     override fun onActionDone(done: ServerMsg.ActionDone) {
         runOnUiThread {
             deck.showResult(done.id, done.ok)

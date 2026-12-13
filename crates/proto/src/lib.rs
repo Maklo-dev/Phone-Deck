@@ -85,6 +85,9 @@ pub enum ServerMsg {
     /// The section of the app in front on the PC, sent on connect and whenever it
     /// changes; `None` when that app has no section. The phone opens that tab.
     ActiveSection(Option<u16>),
+    /// A deck button's label changed on the PC, e.g. a scene slot now named after
+    /// the scene in OBS. An empty label hides the button until it gets one again.
+    ActionLabel { id: u16, label: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]

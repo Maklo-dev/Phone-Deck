@@ -115,31 +115,52 @@ id = "obs"
 name = "OBS"
 app = ["obs64", "obs32"]
 
-# OBS: Ustawienia > Skróty klawiszowe. The same key for start and stop makes one toggle.
+# Through OBS's WebSocket server (OBS: Narzędzia > Ustawienia serwera WebSocket > Włącz serwer
+# WebSocket); the agent takes the password from OBS's settings. The buttons show what OBS is
+# doing. Scene slots take the names of OBS's scenes, top first; slots without a scene are hidden.
 [[section.button]]
 label = "Nagrywanie"
-hotkey = "f15"    # Rozpocznij nagrywanie + Zatrzymaj nagrywanie
+obs = "record"
+[[section.button]]
+label = "Pauza"
+obs = "pause"
 [[section.button]]
 label = "Transmisja"
-hotkey = "f16"    # Rozpocznij transmisję + Zatrzymaj transmisję
+obs = "stream"
+confirm = true    # going live (or off air) by a stray tap would hurt
 [[section.button]]
-label = "Pauza nagrywania"
-hotkey = "f17"    # Wstrzymaj nagrywanie + Wznów nagrywanie
+label = "Mikrofon"
+obs = "mic"       # OBS's Mic/Aux: muted in the recording and the stream only
+[[section.button]]
+label = "Nagrywanie powtórek"
+obs = "replaybuffer"
 [[section.button]]
 label = "Zapisz powtórkę"
-hotkey = "f18"    # Zapisz bufor powtórki
+obs = "replay"
 [[section.button]]
 label = "Scena 1"
-hotkey = "f19"    # in the scene's own entry: Przełącz na scenę
+obs = "scene 1"
 [[section.button]]
 label = "Scena 2"
-hotkey = "f20"
+obs = "scene 2"
 [[section.button]]
 label = "Scena 3"
-hotkey = "f21"
+obs = "scene 3"
 [[section.button]]
-label = "Wycisz mikrofon"
-hotkey = "f22"    # Mikrofon/Aux: Wycisz + Wyłącz wyciszenie
+label = "Scena 4"
+obs = "scene 4"
+[[section.button]]
+label = "Scena 5"
+obs = "scene 5"
+[[section.button]]
+label = "Scena 6"
+obs = "scene 6"
+[[section.button]]
+label = "Scena 7"
+obs = "scene 7"
+[[section.button]]
+label = "Scena 8"
+obs = "scene 8"
 
 [[section]]
 id = "davinci"

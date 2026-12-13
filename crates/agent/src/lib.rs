@@ -16,9 +16,11 @@ mod install;
 mod media;
 mod mic;
 mod notify;
+mod obs;
 mod sensors;
 mod tray;
 mod wake;
+mod ws;
 
 use deck_proto::{read_msg, write_msg, BatteryInfo, ClientMsg, ServerMsg, DEFAULT_PORT, PROTOCOL_VERSION};
 use sensors::{Catalog, Sensors};
@@ -500,6 +502,8 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     let _mic = actions::mic_button(&deck.actions).map(|id| mic::watch(out.clone(), id));
     // The tab of the app in front opens on the phone by itself.
     let _foreground = focus::watch(out.clone(), deck.section_apps());
+    // OBS buttons show what OBS is doing, and scene slots its scenes (when it runs).
+    let _obs = obs::watch(out.clone(), deck.obs_buttons(), deck.obs.clone());
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];

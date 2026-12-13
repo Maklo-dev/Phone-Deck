@@ -88,6 +88,7 @@ object Proto {
             9 -> ServerMsg.ActionState(id = r.int(), active = r.bool(), state = r.string())
             10 -> ServerMsg.Sections(List(r.int()) { SectionDesc(name = r.string(), buttons = List(r.int()) { r.int() }) })
             11 -> ServerMsg.ActiveSection(if (!r.bool()) null else r.int())
+            12 -> ServerMsg.ActionLabel(id = r.int(), label = r.string())
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
@@ -272,6 +273,9 @@ sealed interface ServerMsg {
 
     /** The tab of the app in front on the PC; null when that app has none. */
     data class ActiveSection(val index: Int?) : ServerMsg
+
+    /** Deck button [id] has a new label (e.g. an OBS scene slot); an empty one hides the button. */
+    data class ActionLabel(val id: Int, val label: String) : ServerMsg
 
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg

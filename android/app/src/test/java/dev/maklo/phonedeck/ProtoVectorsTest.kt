@@ -116,6 +116,12 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun actionLabel() {
+        assertEquals(ServerMsg.ActionLabel(12, "Gra — ekran 2"), decode("server_action_label"))
+        assertEquals(ServerMsg.ActionLabel(300, ""), decode("server_action_label_hidden"))
+    }
+
+    @Test
     fun wake() {
         assertEquals(
             ServerMsg.Wake(

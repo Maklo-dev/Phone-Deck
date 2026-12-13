@@ -170,6 +170,8 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
         ),
         ("server_active_section", enc(&ServerMsg::ActiveSection(Some(1)))),
         ("server_active_section_none", enc(&ServerMsg::ActiveSection(None))),
+        ("server_action_label", enc(&ServerMsg::ActionLabel { id: 12, label: "Gra — ekran 2".into() })),
+        ("server_action_label_hidden", enc(&ServerMsg::ActionLabel { id: 300, label: String::new() })),
         ("client_notification_action", enc(&ClientMsg::NotificationAction { id: 4_000_000_001, index: 1 })),
         ("client_clear_notifications", enc(&ClientMsg::ClearNotifications)),
         (
