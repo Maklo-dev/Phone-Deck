@@ -26,6 +26,8 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 - [x] Microphone mute button that shows the state live, whether it is changed on the phone or the PC
 - [x] OBS through its WebSocket server: recording and streaming with their time, replay buffer,
   scenes named after OBS's own and a mute button for each of its sources with sound, all shown live
+- [x] DaVinci Resolve tab whose buttons name Resolve commands: the keys come from Resolve's own
+  keyboard settings, a custom keyboard preset included
 - [x] Now playing (Windows media session, event-driven) and per-app volume mixer (WASAPI)
 - [x] Windows notifications on the phone (needs package identity: [packaging/](packaging/README.md))
 - [x] Notification actions: open the app on the PC, copy a one-time code or the text to the PC
@@ -36,7 +38,7 @@ The PC side is a tiny Rust agent that only **collects and forwards** data. Every
 | Crate | What it is |
 |---|---|
 | `crates/proto` | Wire protocol shared by agent and phone |
-| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, deck with app sections (`sections.toml`), app in front, microphone, OBS (`obs.rs` over a small WebSocket client, `ws.rs`), Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
+| `crates/agent` | Windows agent: sensors, EcoQoS, adb watcher, tray, deck with app sections (`sections.toml`), app in front, microphone, OBS (`obs.rs` over a small WebSocket client, `ws.rs`), DaVinci Resolve's keys (`resolve.rs`), Wake-on-LAN target, TCP server on `127.0.0.1:47800`. Two exes: `deck-agent` (console) and `deck-agentw` (no window, for autostart) |
 | `crates/probe` | Test client: prints values and wire stats |
 | `android` | Phone app: hand-written postcard decoder (`Proto.kt`), reconnecting client, history in memory (`History.kt`) and on disk (`HistoryStore.kt`), chart tiles (`Tiles.kt`, `ChartView.kt`), power button and Wake-on-LAN (`PowerView.kt`, `Wake.kt`), text list |
 
@@ -282,7 +284,8 @@ A button does one of these things, chosen to disturb the PC as little as possibl
 
 | Key in `deck.toml` | What happens | Used for |
 |---|---|---|
-| `hotkey` + `focus = true` | the tab's app is brought to the front, then the keys go to it | the browser, DaVinci Resolve |
+| `hotkey` + `focus = true` | the tab's app is brought to the front, then the keys go to it | the browser |
+| `resolve` | a DaVinci Resolve command (`editBladeRazor`): Resolve is brought to the front and gets the keys its own settings have for it ([below](#davinci-resolve)) | DaVinci Resolve |
 | `hotkey` | the keys go to whatever is in front | Windows shortcuts; global shortcuts of Discord |
 | `media` | `playpause`, `next`, `prev`, `stop`, `shuffle`, `repeat` for the app's own media session, without bringing it up | Spotify |
 | `volume` | `up`, `down` (by 10 %) or `mute` of the app's slider in the Windows mixer | Discord, Spotify |
@@ -306,6 +309,30 @@ app = ["Code"]               # process names without .exe: the tab follows them
 label = "Polecenia"
 hotkey = "ctrl+shift+p"
 focus = true                 # bring VS Code to the front first
+```
+
+#### DaVinci Resolve
+
+The free Resolve cannot be driven by another program (`scriptapp("Resolve")` answers only in
+Resolve Studio), so the DaVinci tab presses keys, but not fixed ones: each button names a Resolve
+command and the agent looks up the keys Resolve itself has for it. On every phone connection it
+reads Resolve's settings (`%APPDATA%\Blackmagic Design\DaVinci Resolve\Preferences`): which
+keyboard preset is active in `config.user.xml`, and that preset's shortcuts from
+`keyboard.preset.xml` (a Qt `QDataStream` in hex: per command its alternative key sequences, each
+key Qt's modifiers and key code). A custom preset, or shortcuts changed later, need nothing on the
+deck; with a built-in preset the deck uses Resolve's default keys. `deck-agent --resolve` prints
+the keys it found next to the defaults.
+
+The tab: play/stop, J/K/L, a frame back and on, full screen, the previous and next cut, In and
+Out, a marker, cut at the playhead, ripple delete, undo, redo, save, and the Edit, Color,
+Fairlight and Deliver pages. A command Resolve has no shortcut for answers on the phone that it
+needs one in Resolve's keyboard settings. Buttons of your own take any command name from
+`deck-agent --resolve`:
+
+```toml
+[[section.button]]
+label = "Węzeł szeregowy"
+resolve = "nodesAddSerial"
 ```
 
 #### OBS

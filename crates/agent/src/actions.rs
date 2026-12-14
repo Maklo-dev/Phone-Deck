@@ -49,7 +49,12 @@ pub enum Do {
     Power(Power),
     /// Mute or unmute the default microphone (built-in; its state is shown live, see mic.rs).
     MicToggle,
+    /// A button that cannot work here; pressing it tells why.
+    Fail(String),
 }
+
+/// DaVinci Resolve's keys, read once per deck load, and only if a button asks.
+type ResolveKeys = std::cell::OnceCell<crate::resolve::Keymap>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MediaCmd {
@@ -138,11 +143,11 @@ impl Deck {
     }
 
     /// A section with its valid buttons; one without any is left out (and logged).
-    fn add_section(&mut self, s: &SectionCfg) {
+    fn add_section(&mut self, s: &SectionCfg, resolve: &ResolveKeys) {
         let apps = app_names(&s.app);
         let mut buttons = Vec::new();
         for b in &s.button {
-            match button_action(b, &s.name, &apps) {
+            match button_action(b, &s.name, &apps, resolve) {
                 Ok(x) => buttons.push((b, x)),
                 Err(e) => log!("deck: section '{}', button '{}': {e}", s.name, b.label),
             }
@@ -167,7 +172,8 @@ const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the pho
 #
 # hotkey: keys joined with "+": ctrl, shift, alt, win, a-z, 0-9, f1-f24, esc, enter, tab, space,
 #         backspace, del, ins, home, end, pgup, pgdn, up, down, left, right, prtsc,
-#         period, comma, minus, plus, mute, volup, voldown, playpause, next, prev, stop
+#         period, comma, minus, plus, slash, backslash, semicolon, quote, backtick, lbracket,
+#         rbracket, mute, volup, voldown, playpause, next, prev, stop
 # launch: program, file, folder or URL, opened like a double-click (%VARIABLES% work); args: optional
 # confirm = true: the phone asks for a second tap before pressing it
 #
@@ -182,7 +188,8 @@ const DEFAULT_DECK: &str = r#"# Phone Deck buttons. Edit, then reconnect the pho
 # first. `media` (playpause, next, prev, stop, shuffle, repeat) and `volume` (up, down, mute)
 # act on the app without bringing it up. `obs` (record, pause, stream, replaybuffer, replay,
 # virtualcam, mic, "mute NAME" for any of OBS's sources, scene N, audio N) talks to OBS through
-# its WebSocket server. Example:
+# its WebSocket server. `resolve` names a DaVinci Resolve command (e.g. "editBladeRazor") and
+# presses the keys Resolve itself has for it, a custom keyboard preset too. Example:
 #
 # [[section]]
 # name = "VS Code"
@@ -260,6 +267,8 @@ struct ButtonCfg {
     media: Option<String>,
     volume: Option<String>,
     obs: Option<String>,
+    /// A DaVinci Resolve command ("editBladeRazor"): the keys come from Resolve's own settings.
+    resolve: Option<String>,
     #[serde(default)]
     args: String,
     #[serde(default)]
@@ -275,10 +284,38 @@ fn app_names(app: &[String]) -> Vec<String> {
 }
 
 /// What a button from a file does, for a section named `name` with `apps`.
-fn button_action(b: &ButtonCfg, name: &str, apps: &[String]) -> Result<(ActionKind, Do), String> {
-    let given = [b.hotkey.is_some(), b.launch.is_some(), b.media.is_some(), b.volume.is_some(), b.obs.is_some()];
+fn button_action(b: &ButtonCfg, name: &str, apps: &[String], resolve: &ResolveKeys) -> Result<(ActionKind, Do), String> {
+    let given = [
+        b.hotkey.is_some(),
+        b.launch.is_some(),
+        b.media.is_some(),
+        b.volume.is_some(),
+        b.obs.is_some(),
+        b.resolve.is_some(),
+    ];
     if given.iter().filter(|g| **g).count() != 1 {
-        return Err("needs exactly one of `hotkey`, `launch`, `media`, `volume` or `obs`".into());
+        return Err("needs exactly one of `hotkey`, `launch`, `media`, `volume`, `obs` or `resolve`".into());
+    }
+    if let Some(command) = &b.resolve {
+        let keymap = resolve.get_or_init(|| {
+            let keymap = crate::resolve::Keymap::load();
+            log!("resolve: keys from {}", keymap.source);
+            keymap
+        });
+        // Resolve's shortcuts work only in its own window: always brought to the front first.
+        let run = match keymap.keys(command) {
+            Some(keys) if !apps.is_empty() => {
+                Do::FocusKeys { name: name.into(), apps: apps.to_vec(), keys: keys.to_vec() }
+            }
+            Some(keys) => Do::Keys(keys.to_vec()),
+            None => {
+                log!("deck: button '{}': Resolve has no shortcut for {command}", b.label);
+                Do::Fail(format!(
+                    "DaVinci Resolve nie ma skrótu do tego ({command}): ustaw go w Resolve, DaVinci Resolve > Klawiatura"
+                ))
+            }
+        };
+        return Ok((ActionKind::Hotkey, run));
     }
     if let Some(h) = &b.hotkey {
         let keys = parse_hotkey(h)?;
@@ -347,9 +384,10 @@ pub fn load() -> Deck {
     if let Some(o) = file.as_ref().and_then(|f| f.obs.as_ref()) {
         deck.obs = crate::obs::ObsConfig { port: o.port, password: o.password.clone() };
     }
+    let resolve = ResolveKeys::new();
     if let Some(f) = &file {
         for b in &f.button {
-            match button_action(b, "Ogólne", &[]) {
+            match button_action(b, "Ogólne", &[], &resolve) {
                 Ok((kind, run)) => deck.add(&b.label, kind, b.confirm, run, general),
                 Err(e) => log!("deck: button '{}': {e}", b.label),
             }
@@ -360,14 +398,14 @@ pub fn load() -> Deck {
     match toml::from_str::<DeckFile>(PRESETS) {
         Ok(presets) => {
             for s in presets.section.iter().filter(|s| !hide.iter().any(|h| h.eq_ignore_ascii_case(&s.id))) {
-                deck.add_section(s);
+                deck.add_section(s, &resolve);
             }
         }
         Err(e) => log!("deck: built-in sections are broken: {e}"),
     }
     if let Some(f) = &file {
         for s in &f.section {
-            deck.add_section(s);
+            deck.add_section(s, &resolve);
         }
     }
     // Last, so ids of the other buttons do not move when they are hidden. Locking is
@@ -421,6 +459,7 @@ pub fn run(a: &Action) -> Result<(), String> {
         Do::Media { cmd, apps } => crate::media::command(*cmd, apps),
         Do::AppVolume { apps, step } => crate::audio::app_volume(apps, *step),
         Do::Obs(cmd) => crate::obs::press(cmd),
+        Do::Fail(why) => Err(why.clone()),
         Do::Power(p) => power(*p),
         // The new state reaches the phone through mic::watch, like a change made on the PC.
         Do::MicToggle => crate::mic::toggle().map(|_| ()),
@@ -642,6 +681,13 @@ fn vk_by_name(name: &str) -> Option<u16> {
         "comma" => 0xBC,
         "minus" => 0xBD,
         "plus" | "equals" => 0xBB,
+        "slash" => 0xBF,
+        "backslash" => 0xDC,
+        "semicolon" => 0xBA,
+        "quote" => 0xDE,
+        "backtick" | "grave" => 0xC0,
+        "lbracket" => 0xDB,
+        "rbracket" => 0xDD,
         "numlock" => 0x90,
         "scrolllock" => 0x91,
         "mute" => VK_VOLUME_MUTE,
@@ -698,20 +744,52 @@ mod tests {
         }
     }
 
+    /// Resolve's default keys, whatever this PC's Resolve has.
+    fn resolve_defaults() -> ResolveKeys {
+        let keys = ResolveKeys::new();
+        let _ = keys.set(crate::resolve::Keymap::defaults());
+        keys
+    }
+
     #[test]
     fn built_in_sections_are_valid() {
         let file: DeckFile = toml::from_str(PRESETS).unwrap();
         let mut ids = std::collections::HashSet::new();
+        let resolve = resolve_defaults();
         for s in &file.section {
             assert!(ids.insert(s.id.clone()), "duplicate section id '{}'", s.id);
             assert!(!s.button.is_empty(), "section '{}' has no buttons", s.name);
             for b in &s.button {
-                button_action(b, &s.name, &app_names(&s.app)).unwrap_or_else(|e| panic!("{} / {}: {e}", s.name, b.label));
+                let (_, run) = button_action(b, &s.name, &app_names(&s.app), &resolve)
+                    .unwrap_or_else(|e| panic!("{} / {}: {e}", s.name, b.label));
+                // Every Resolve command of the built-in tab has a default key.
+                assert!(!matches!(run, Do::Fail(_)), "{} / {}: no key", s.name, b.label);
             }
         }
-        for id in ["discord", "browser", "steam", "obs", "davinci", "spotify", "windows"] {
+        for id in ["discord", "browser", "steam", "obs", "obs-audio", "davinci", "spotify", "windows"] {
             assert!(ids.contains(id), "no built-in section '{id}'");
         }
+    }
+
+    #[test]
+    fn resolve_buttons_take_resolves_keys() {
+        let file: DeckFile = toml::from_str(
+            "[[section]]\nname = \"DaVinci\"\napp = [\"Resolve\"]\n\
+             [[section.button]]\nlabel = \"Tnij\"\nresolve = \"editBladeRazor\"\n\
+             [[section.button]]\nlabel = \"Nie ma\"\nresolve = \"noSuchCommand\"\n",
+        )
+        .unwrap();
+        let s = &file.section[0];
+        let apps = app_names(&s.app);
+        let resolve = resolve_defaults();
+        match button_action(&s.button[0], &s.name, &apps, &resolve).unwrap().1 {
+            Do::FocusKeys { keys, apps, .. } => {
+                assert_eq!(keys, vec![0x11, 0x42], "Ctrl+B in Resolve's own layout");
+                assert_eq!(apps, vec!["resolve"]);
+            }
+            _ => panic!("Resolve's window first, then its keys"),
+        }
+        assert!(matches!(button_action(&s.button[1], &s.name, &apps, &resolve).unwrap().1, Do::Fail(_)));
     }
 
     #[test]
@@ -726,14 +804,19 @@ mod tests {
         let s = &file.section[0];
         let apps = app_names(&s.app);
         assert_eq!(apps, vec!["code"]);
-        match button_action(&s.button[0], &s.name, &apps).unwrap().1 {
+        let resolve = ResolveKeys::new();
+        match button_action(&s.button[0], &s.name, &apps, &resolve).unwrap().1 {
             Do::FocusKeys { keys, .. } => assert_eq!(keys, vec![0x11, 0x10, 0x50]),
             _ => panic!("a focused hotkey"),
         }
-        assert!(matches!(button_action(&s.button[1], &s.name, &apps).unwrap().1, Do::AppVolume { step: VolStep::Down, .. }));
+        assert!(matches!(
+            button_action(&s.button[1], &s.name, &apps, &resolve).unwrap().1,
+            Do::AppVolume { step: VolStep::Down, .. }
+        ));
         // Outside a section there is no app to bring up or to turn down.
-        assert!(matches!(button_action(&s.button[0], "Ogólne", &[]).unwrap().1, Do::Keys(_)));
-        assert!(button_action(&s.button[1], "Ogólne", &[]).is_err());
+        assert!(matches!(button_action(&s.button[0], "Ogólne", &[], &resolve).unwrap().1, Do::Keys(_)));
+        assert!(button_action(&s.button[1], "Ogólne", &[], &resolve).is_err());
+        assert!(resolve.get().is_none(), "Resolve's settings are read only for its buttons");
     }
 
     #[test]

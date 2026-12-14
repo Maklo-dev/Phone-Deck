@@ -236,70 +236,71 @@ id = "davinci"
 name = "DaVinci"
 app = ["Resolve"]
 
+# Each button names a Resolve command; the agent presses the keys Resolve itself has for it
+# (its settings: DaVinci Resolve > Keyboard Customization), so a custom keyboard preset works too.
 [[section.button]]
 label = "Odtwórz / stop"
-hotkey = "space"
-focus = true
+resolve = "controlPlayToggle"
 [[section.button]]
 label = "Wstecz (J)"
-hotkey = "j"
-focus = true
+resolve = "controlPlayReverse"
 [[section.button]]
 label = "Stop (K)"
-hotkey = "k"
-focus = true
+resolve = "controlStop"
 [[section.button]]
 label = "Do przodu (L)"
-hotkey = "l"
-focus = true
+resolve = "controlPlayForward"
 [[section.button]]
-label = "Punkt In"
-hotkey = "i"
-focus = true
+label = "Klatka wstecz"
+resolve = "controlStepReverse"
 [[section.button]]
-label = "Punkt Out"
-hotkey = "o"
-focus = true
-[[section.button]]
-label = "Znacznik"
-hotkey = "m"
-focus = true
-[[section.button]]
-label = "Tnij"
-hotkey = "ctrl+b"
-focus = true
-[[section.button]]
-label = "Cofnij"
-hotkey = "ctrl+z"
-focus = true
-[[section.button]]
-label = "Ponów"
-hotkey = "ctrl+shift+z"
-focus = true
-[[section.button]]
-label = "Zapisz"
-hotkey = "ctrl+s"
-focus = true
-[[section.button]]
-label = "Montaż"
-hotkey = "shift+4"
-focus = true
-[[section.button]]
-label = "Kolor"
-hotkey = "shift+6"
-focus = true
-[[section.button]]
-label = "Fairlight"
-hotkey = "shift+7"
-focus = true
-[[section.button]]
-label = "Eksport"
-hotkey = "shift+8"
-focus = true
+label = "Klatka dalej"
+resolve = "controlStepForward"
 [[section.button]]
 label = "Pełny ekran"
-hotkey = "ctrl+f"
-focus = true
+resolve = "workspaceViewerModeCinemaViewer"
+[[section.button]]
+label = "Poprzednie cięcie"
+resolve = "controlClipPrev"
+[[section.button]]
+label = "Następne cięcie"
+resolve = "controlClipNext"
+[[section.button]]
+label = "Punkt In"
+resolve = "markIn"
+[[section.button]]
+label = "Punkt Out"
+resolve = "markOut"
+[[section.button]]
+label = "Znacznik"
+resolve = "markMarkerAdd"
+[[section.button]]
+label = "Tnij"
+resolve = "editBladeRazor"        # at the playhead
+[[section.button]]
+label = "Usuń i zsuń"
+resolve = "editDelete"            # ripple delete: the gap closes
+[[section.button]]
+label = "Cofnij"
+resolve = "editUndo"
+[[section.button]]
+label = "Ponów"
+resolve = "editRedo"
+[[section.button]]
+label = "Zapisz"
+resolve = "fileSaveProject"
+[[section.button]]
+label = "Montaż"
+resolve = "workspacePrimaryWorkspaceEdit"
+[[section.button]]
+label = "Kolor"
+resolve = "workspacePrimaryWorkspaceColor"
+[[section.button]]
+label = "Fairlight"
+resolve = "workspacePrimaryWorkspaceAudio"
+[[section.button]]
+label = "Eksport"
+resolve = "workspacePrimaryWorkspaceDeliver"
 
 [[section]]
 id = "spotify"

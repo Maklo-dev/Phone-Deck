@@ -17,6 +17,7 @@ mod media;
 mod mic;
 mod notify;
 mod obs;
+mod resolve;
 mod sensors;
 mod tray;
 mod wake;
@@ -43,6 +44,7 @@ usage: deck-agent [options]
   --audio           print the volume mixer and exit
   --media           print what is playing and exit
   --mic             print whether the default microphone is muted and exit
+  --resolve         print the DaVinci Resolve keys the deck presses (from Resolve's settings) and exit
   --wake           print the network adapter the phone wakes this PC through and exit
   --test-notification  show a Windows notification with a sample code and link
                     (installed deck-agentw.exe only: it needs package identity)
@@ -64,6 +66,7 @@ enum Command {
     Audio,
     Media,
     Mic,
+    Resolve,
     Wake,
     TestNotification,
     Install,
@@ -89,6 +92,7 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--media" => cmd = Command::Media,
             "--wake" => cmd = Command::Wake,
             "--mic" => cmd = Command::Mic,
+            "--resolve" => cmd = Command::Resolve,
             "--install" => cmd = Command::Install,
             "--uninstall" => cmd = Command::Uninstall,
             "--bench" => {
@@ -141,6 +145,10 @@ pub fn run() -> i32 {
         }
         Command::Mic => {
             println!("{}", mic::describe());
+            return 0;
+        }
+        Command::Resolve => {
+            print!("{}", resolve::describe());
             return 0;
         }
         Command::Wake => {
