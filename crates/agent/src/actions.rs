@@ -25,8 +25,8 @@ use windows::Win32::System::Shutdown::{
 };
 use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY, KEYEVENTF_KEYUP,
-    VIRTUAL_KEY,
+    MapVirtualKeyW, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_EXTENDEDKEY,
+    KEYEVENTF_KEYUP, MAPVK_VK_TO_VSC, VIRTUAL_KEY,
 };
 use windows::Win32::UI::Shell::{ApplicationActivationManager, IApplicationActivationManager, ShellExecuteW, AO_NONE};
 use windows::Win32::UI::WindowsAndMessaging::{AllowSetForegroundWindow, ASFW_ANY, SW_SHOWNORMAL};
@@ -45,6 +45,9 @@ pub enum Do {
     AppVolume { apps: Vec<String>, step: VolStep },
     /// OBS Studio through obs-websocket (see obs.rs).
     Obs(crate::obs::ObsCmd),
+    /// A DaVinci Resolve command and the keys Resolve has for it (see resolve.rs): Resolve
+    /// is brought to the front first, when the button is in a tab with `app`.
+    Resolve { command: String, name: String, apps: Vec<String>, keys: Vec<u16> },
     /// Lock, sleep, restart or shut down the PC (built-in only).
     Power(Power),
     /// Mute or unmute the default microphone (built-in; its state is shown live, see mic.rs).
@@ -124,6 +127,17 @@ impl Deck {
     /// The apps of each section, for following the app in front (focus::watch).
     pub fn section_apps(&self) -> Vec<Vec<String>> {
         self.sections.iter().map(|s| s.apps.clone()).collect()
+    }
+
+    /// The buttons that open a page of DaVinci Resolve, with that page: resolve::watch lights them.
+    pub fn resolve_pages(&self) -> Vec<(u16, &'static str)> {
+        self.actions
+            .iter()
+            .filter_map(|a| match &a.run {
+                Do::Resolve { command, .. } => Some((a.desc.id, crate::resolve::page_of(command)?)),
+                _ => None,
+            })
+            .collect()
     }
 
     /// The OBS buttons, whose state obs::watch keeps up to date.
@@ -304,10 +318,9 @@ fn button_action(b: &ButtonCfg, name: &str, apps: &[String], resolve: &ResolveKe
         });
         // Resolve's shortcuts work only in its own window: always brought to the front first.
         let run = match keymap.keys(command) {
-            Some(keys) if !apps.is_empty() => {
-                Do::FocusKeys { name: name.into(), apps: apps.to_vec(), keys: keys.to_vec() }
+            Some(keys) => {
+                Do::Resolve { command: command.clone(), name: name.into(), apps: apps.to_vec(), keys: keys.to_vec() }
             }
-            Some(keys) => Do::Keys(keys.to_vec()),
             None => {
                 log!("deck: button '{}': Resolve has no shortcut for {command}", b.label);
                 Do::Fail(format!(
@@ -459,6 +472,14 @@ pub fn run(a: &Action) -> Result<(), String> {
         Do::Media { cmd, apps } => crate::media::command(*cmd, apps),
         Do::AppVolume { apps, step } => crate::audio::app_volume(apps, *step),
         Do::Obs(cmd) => crate::obs::press(cmd),
+        Do::Resolve { name, apps, keys, .. } => {
+            if !apps.is_empty() {
+                crate::focus::bring_to_front(name, apps)?;
+            }
+            send_keys(keys)?;
+            crate::resolve::pressed(); // its page may have changed
+            Ok(())
+        }
         Do::Fail(why) => Err(why.clone()),
         Do::Power(p) => power(*p),
         // The new state reaches the phone through mic::watch, like a change made on the PC.
@@ -469,7 +490,10 @@ pub fn run(a: &Action) -> Result<(), String> {
 /// Whether running it may take a while (window switching, media and audio calls,
 /// ShellExecute): then it runs on a thread of its own, not on the reader thread.
 pub fn is_slow(a: &Action) -> bool {
-    matches!(a.run, Do::Launch { .. } | Do::FocusKeys { .. } | Do::Media { .. } | Do::AppVolume { .. } | Do::Obs(_))
+    matches!(
+        a.run,
+        Do::Launch { .. } | Do::FocusKeys { .. } | Do::Media { .. } | Do::AppVolume { .. } | Do::Obs(_) | Do::Resolve { .. }
+    )
 }
 
 /// "%LOCALAPPDATA%\Discord\Update.exe" -> the real path: deck.toml targets may use variables.
@@ -560,10 +584,13 @@ fn send_keys(keys: &[u16]) -> Result<(), String> {
         if is_extended(vk) {
             flags |= KEYEVENTF_EXTENDEDKEY;
         }
+        // The scan code a real keyboard would send: Qt apps (DaVinci Resolve) translate
+        // shortcuts through it, and with none Shift+6 there matched nothing.
+        let scan = unsafe { MapVirtualKeyW(vk as u32, MAPVK_VK_TO_VSC) } as u16;
         INPUT {
             r#type: INPUT_KEYBOARD,
             Anonymous: INPUT_0 {
-                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: flags, time: 0, dwExtraInfo: 0 },
+                ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: scan, dwFlags: flags, time: 0, dwExtraInfo: 0 },
             },
         }
     };
@@ -783,7 +810,8 @@ mod tests {
         let apps = app_names(&s.app);
         let resolve = resolve_defaults();
         match button_action(&s.button[0], &s.name, &apps, &resolve).unwrap().1 {
-            Do::FocusKeys { keys, apps, .. } => {
+            Do::Resolve { command, keys, apps, .. } => {
+                assert_eq!(command, "editBladeRazor");
                 assert_eq!(keys, vec![0x11, 0x42], "Ctrl+B in Resolve's own layout");
                 assert_eq!(apps, vec!["resolve"]);
             }

@@ -5,10 +5,266 @@
 //!
 //! Keys, because the free Resolve cannot be scripted from another program (that
 //! is Resolve Studio's): `scriptapp("Resolve")` gives nothing there.
+//!
+//! The deck's page buttons also light up for the page open in Resolve, read
+//! through UI Automation from Resolve's page switcher (see [`watch`]).
 
 use crate::actions::parse_hotkey;
+use deck_proto::{write_msg, ServerMsg};
 use std::collections::HashMap;
+use std::net::TcpStream;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{channel, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
+use std::time::{Duration, Instant};
+use windows::core::Interface;
+use windows::Win32::Foundation::HWND;
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+use windows::Win32::System::Variant::{VariantClear, VARIANT, VT_I4};
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation8, IUIAutomation, IUIAutomation2, IUIAutomationElement, TreeScope_Descendants,
+    UIA_CheckBoxControlTypeId, UIA_ControlTypePropertyId, UIA_ToggleToggleStatePropertyId,
+};
+use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId, IsWindow, IsWindowVisible};
+
+/// Resolve's pages: the page switcher's button (its Qt object name, which UI Automation
+/// shows as the end of its AutomationId) and the command that opens the page.
+const PAGES: &[(&str, &str)] = &[
+    ("buttonBrowsePanel", "workspacePrimaryWorkspaceMedia"),
+    ("buttonFirstCutPanel", "workspacePrimaryWorkspaceFirstCut"),
+    ("buttonConformPanel", "workspacePrimaryWorkspaceEdit"),
+    ("buttonFusionPanel", "workspacePrimaryWorkspaceFusion"),
+    ("buttonColorPanel", "workspacePrimaryWorkspaceColor"),
+    ("buttonAudioPanel", "workspacePrimaryWorkspaceAudio"),
+    ("buttonDeliverPanel", "workspacePrimaryWorkspaceDeliver"),
+];
+
+/// The page a command opens, as its page switcher button: "workspacePrimaryWorkspaceColor" -> "buttonColorPanel".
+pub fn page_of(command: &str) -> Option<&'static str> {
+    PAGES.iter().find(|(_, c)| *c == command).map(|(page, _)| *page)
+}
+
+/// Wakes the page watcher of the current phone session.
+static WAKE: Mutex<Option<Sender<()>>> = Mutex::new(None);
+
+/// A Resolve button was pressed: look at the page again in a moment.
+pub fn pressed() {
+    if let Some(wake) = WAKE.lock().unwrap().as_ref() {
+        let _ = wake.send(());
+    }
+}
+
+/// Follows Resolve's page for one phone session.
+pub struct PageWatch {
+    stop: Arc<AtomicBool>,
+    wake: Sender<()>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Drop for PageWatch {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let _ = self.wake.send(());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
+    }
+}
+
+/// Lights the deck's page buttons (`buttons`: id and page) for the page open in Resolve.
+/// Resolve tells nobody when its page changes (UI Automation gets no event for it), so
+/// this looks: once a second while Resolve is in front (only input there changes the
+/// page), right after a Resolve button is pressed, and when Resolve's window appears.
+/// A look reads the switcher's seven check boxes, about a millisecond.
+pub fn watch(out: Arc<Mutex<TcpStream>>, buttons: Vec<(u16, &'static str)>) -> Option<PageWatch> {
+    if buttons.is_empty() {
+        return None;
+    }
+    let (wake, wakes) = channel();
+    *WAKE.lock().unwrap() = Some(wake.clone());
+    let stop = Arc::new(AtomicBool::new(false));
+    let s = stop.clone();
+    let thread = thread::Builder::new()
+        .name("resolve-page".into())
+        .spawn(move || follow(&out, &buttons, &s, &wakes))
+        .ok();
+    Some(PageWatch { stop, wake, thread })
+}
+
+fn window_pid(hwnd: HWND) -> u32 {
+    let mut pid = 0;
+    unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+    pid
+}
+
+fn follow(out: &Mutex<TcpStream>, buttons: &[(u16, &'static str)], stop: &AtomicBool, wakes: &Receiver<()>) {
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let uia: IUIAutomation = match unsafe { CoCreateInstance(&CUIAutomation8, None, CLSCTX_INPROC_SERVER) } {
+        Ok(u) => u,
+        Err(e) => {
+            log!("resolve: no UI Automation ({e}); its page is not shown");
+            return;
+        }
+    };
+    if let Ok(u2) = uia.cast::<IUIAutomation2>() {
+        // A busy Resolve must not hold this thread for long.
+        unsafe {
+            let _ = u2.SetConnectionTimeout(1000);
+            let _ = u2.SetTransactionTimeout(1000);
+        }
+    }
+    let mut window: Option<(HWND, u32)> = None;
+    let mut searched = Instant::now() - Duration::from_secs(60);
+    let mut switcher = Switcher::default();
+    let mut shown = None;
+    while !stop.load(Ordering::Acquire) {
+        let woke = wakes.recv_timeout(Duration::from_secs(1)).is_ok();
+        if stop.load(Ordering::Acquire) {
+            break;
+        }
+        if woke {
+            thread::sleep(Duration::from_millis(250)); // let Resolve switch first
+            while wakes.try_recv().is_ok() {}
+        }
+        // Resolve's main window: kept while it lives, looked for again at most every 3 s.
+        if window.is_some_and(|(hwnd, _)| unsafe { !IsWindow(Some(hwnd)).as_bool() || !IsWindowVisible(hwnd).as_bool() }) {
+            window = None;
+        }
+        let fresh = window.is_none() && (woke || searched.elapsed() >= Duration::from_secs(3));
+        if fresh {
+            searched = Instant::now();
+            window = crate::focus::find_window(&["resolve".to_string()]).map(|hwnd| (hwnd, window_pid(hwnd)));
+        }
+        let page = match window {
+            None => Some(None), // Resolve is not running: no page lit
+            Some((hwnd, pid)) => {
+                let in_front = window_pid(unsafe { GetForegroundWindow() }) == pid;
+                if !(in_front || woke || switcher.hwnd != hwnd) {
+                    continue; // nothing in Resolve can have changed
+                }
+                switcher.page(&uia, hwnd)
+            }
+        };
+        if let Some(page) = page {
+            if shown != Some(page) {
+                shown = Some(page);
+                report(out, buttons, page);
+            }
+        }
+    }
+    drop(switcher);
+    drop(uia);
+    unsafe { CoUninitialize() };
+}
+
+/// Resolve's page switcher, found once per window.
+#[derive(Default)]
+struct Switcher {
+    hwnd: HWND,
+    buttons: Vec<(&'static str, IUIAutomationElement)>,
+    searched: Option<Instant>,
+}
+
+impl Switcher {
+    /// Some(page open), Some(None) without a page switcher on screen (no project open),
+    /// None when Resolve did not answer (then nothing changes on the phone).
+    fn page(&mut self, uia: &IUIAutomation, hwnd: HWND) -> Option<Option<&'static str>> {
+        if self.hwnd != hwnd {
+            *self = Switcher { hwnd, ..Switcher::default() };
+        }
+        // Not found yet (the Project Manager is open): look again at most every 3 s.
+        if self.buttons.is_empty() && self.searched.is_none_or(|t| t.elapsed() >= Duration::from_secs(3)) {
+            self.searched = Some(Instant::now());
+            self.buttons = find_switcher(uia, hwnd).unwrap_or_default();
+        }
+        if self.buttons.is_empty() {
+            return Some(None);
+        }
+        for (page, element) in &self.buttons {
+            match unsafe { element.GetCurrentPropertyValue(UIA_ToggleToggleStatePropertyId) } {
+                Ok(mut state) => {
+                    let on = variant_i32(&state) == Some(1); // ToggleState_On
+                    unsafe {
+                        let _ = VariantClear(&mut state);
+                    }
+                    if on {
+                        return Some(Some(page));
+                    }
+                }
+                Err(_) => {
+                    // Gone (the project was closed): find it again next time.
+                    self.buttons.clear();
+                    self.searched = None;
+                    return None;
+                }
+            }
+        }
+        Some(None)
+    }
+}
+
+/// A VT_I4 VARIANT (windows 0.61 has only the raw union).
+fn variant_from_i32(value: i32) -> VARIANT {
+    let mut v = VARIANT::default();
+    unsafe {
+        let inner = &mut *v.Anonymous.Anonymous;
+        inner.vt = VT_I4;
+        inner.Anonymous.lVal = value;
+    }
+    v
+}
+
+fn variant_i32(v: &VARIANT) -> Option<i32> {
+    unsafe {
+        let inner = &*v.Anonymous.Anonymous;
+        (inner.vt == VT_I4).then(|| inner.Anonymous.lVal)
+    }
+}
+
+/// The page switcher's buttons: check boxes whose AutomationId (Qt's object names, joined
+/// by dots) runs through `m_PageSwitcherContainer` and ends in a page's button.
+fn find_switcher(uia: &IUIAutomation, hwnd: HWND) -> windows::core::Result<Vec<(&'static str, IUIAutomationElement)>> {
+    unsafe {
+        let root = uia.ElementFromHandle(hwnd)?;
+        let check_boxes = uia.CreatePropertyCondition(UIA_ControlTypePropertyId, &variant_from_i32(UIA_CheckBoxControlTypeId.0))?;
+        let all = root.FindAll(TreeScope_Descendants, &check_boxes)?;
+        let mut found = Vec::new();
+        for i in 0..all.Length()? {
+            let element = all.GetElement(i)?;
+            let id = element.CurrentAutomationId()?.to_string();
+            if !id.contains("m_PageSwitcherContainer") {
+                continue;
+            }
+            if let Some((page, _)) = PAGES.iter().find(|(page, _)| id.ends_with(&format!(".{page}"))) {
+                found.push((*page, element));
+            }
+        }
+        Ok(found)
+    }
+}
+
+/// The open page's button lit and says so; the others say they open a page.
+fn page_states(buttons: &[(u16, &'static str)], page: Option<&str>) -> Vec<ServerMsg> {
+    buttons
+        .iter()
+        .map(|&(id, p)| {
+            let open = page == Some(p);
+            ServerMsg::ActionState { id, active: open, state: if open { "OTWARTA" } else { "STRONA" }.into() }
+        })
+        .collect()
+}
+
+fn report(out: &Mutex<TcpStream>, buttons: &[(u16, &'static str)], page: Option<&str>) {
+    let mut w = out.lock().unwrap();
+    let mut buf = Vec::new();
+    for msg in page_states(buttons, page) {
+        let _ = write_msg(&mut *w, &msg, &mut buf);
+    }
+}
 
 /// Virtual-key codes of each command, modifiers first.
 pub struct Keymap {
@@ -355,6 +611,31 @@ mod tests {
         assert!(!keys.contains_key("viewSomething"));
         assert_eq!(preset_keys(&xml, "DaVinci Resolve2").unwrap()["editBladeRazor"], vec![0x11, 0x42]);
         assert!(preset_keys(&xml, "Nie ma").is_none());
+    }
+
+    #[test]
+    fn page_buttons_light_for_the_open_page() {
+        assert_eq!(page_of("workspacePrimaryWorkspaceColor"), Some("buttonColorPanel"));
+        assert_eq!(page_of("editUndo"), None);
+        let buttons = [(3, "buttonConformPanel"), (4, "buttonColorPanel")];
+        let states = |page| -> Vec<(u16, bool, String)> {
+            page_states(&buttons, page)
+                .into_iter()
+                .map(|m| match m {
+                    ServerMsg::ActionState { id, active, state } => (id, active, state),
+                    other => panic!("{other:?}"),
+                })
+                .collect()
+        };
+        assert_eq!(
+            states(Some("buttonColorPanel")),
+            [(3, false, "STRONA".to_string()), (4, true, "OTWARTA".to_string())]
+        );
+        assert!(states(None).iter().all(|(_, lit, _)| !lit), "no project open: none lit");
+        // Every page of the table has a default key, so its button works out of the box.
+        for (_, command) in PAGES {
+            assert!(Keymap::defaults().keys(command).is_some(), "{command}");
+        }
     }
 
     #[test]

@@ -335,6 +335,15 @@ label = "Węzeł szeregowy"
 resolve = "nodesAddSerial"
 ```
 
+The page buttons light up for the page open in Resolve (*OTWARTA*, the others *STRONA*), changed
+on the phone or in Resolve. The agent reads it through UI Automation from Resolve's page switcher:
+check boxes whose AutomationId (Qt's object names) ends in `buttonConformPanel`,
+`buttonColorPanel`... Resolve raises no event when the page changes, so the agent looks: once a
+second while Resolve is in front (only input there changes the page), right after a Resolve
+button, and when Resolve's window appears; a look reads the seven check boxes, about a
+millisecond. Keys go out with the scan code a keyboard would send: Qt translates shortcuts through
+it, and without one Resolve ignored Shift+6.
+
 #### OBS
 
 The OBS tab talks to OBS Studio through obs-websocket, which comes with OBS 28 and newer. The only

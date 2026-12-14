@@ -512,6 +512,8 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     let _foreground = focus::watch(out.clone(), deck.section_apps());
     // OBS buttons show what OBS is doing, and scene slots its scenes (when it runs).
     let _obs = obs::watch(out.clone(), deck.obs_buttons(), deck.obs.clone());
+    // DaVinci Resolve's page buttons light up for the page open in Resolve.
+    let _resolve = resolve::watch(out.clone(), deck.resolve_pages());
 
     let n = catalog.descs.len();
     let mut vals = vec![0i64; n];

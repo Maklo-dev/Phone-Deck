@@ -55,7 +55,7 @@ fn window_stem(hwnd: HWND) -> Option<String> {
 
 /// The app's main window that was in front most recently: EnumWindows walks
 /// from the top of the Z-order down. Hidden, owned and tool windows are skipped.
-fn find_window(apps: &[String]) -> Option<HWND> {
+pub(crate) fn find_window(apps: &[String]) -> Option<HWND> {
     struct Search<'a> {
         apps: &'a [String],
         found: Option<HWND>,
