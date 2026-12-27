@@ -59,7 +59,8 @@ The two pair by themselves. Every step in detail, updating and removing:
 - The interface is in Polish.
 - Graphics charts need an NVIDIA card; AMD and Intel are not read yet.
 - Windows notifications need [one more setup step](packaging/README.md).
-- Waking a PC that is off needs a network cable and usually a BIOS setting.
+- Sleep, restart, shutdown and waking the PC from the phone have not been tried on a real PC yet.
+  Waking a PC that is off also needs a network cable and usually a BIOS setting.
 - The programs are not code-signed, so Windows may warn before it runs them.
 
 ## Build it yourself
