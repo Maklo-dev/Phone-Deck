@@ -1,0 +1,17 @@
+<!-- A phone lying on its side with six deck keys, one of them lit. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:pathData="M33,36h42a7,7 0 0 1 7,7v22a7,7 0 0 1 -7,7h-42a7,7 0 0 1 -7,-7v-22a7,7 0 0 1 7,-7z"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeWidth="3.2" />
+    <path
+        android:fillColor="#FF6E6E6E"
+        android:pathData="M35.2,43.2h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM65.07,43.2h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM35.2,55.6h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM50.13,55.6h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM65.07,55.6h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2z" />
+    <path
+        android:fillColor="#FFFFFFFF"
+        android:pathData="M50.13,43.2h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2z" />
+</vector>

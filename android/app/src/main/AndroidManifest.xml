@@ -8,6 +8,7 @@
 
     <application
         android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
         android:label="Phone Deck"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity

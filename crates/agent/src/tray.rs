@@ -13,9 +13,9 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreatePopupMenu, CreateWindowExW, DefWindowProcW, DestroyMenu, DispatchMessageW, GetCursorPos,
-    GetMessageW, LoadIconW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow, TrackPopupMenu,
-    TranslateMessage, IDI_APPLICATION, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL, TPM_NONOTIFY,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
+    GetMessageW, GetSystemMetrics, LoadIconW, LoadImageW, RegisterClassW, RegisterWindowMessageW, SetForegroundWindow,
+    TrackPopupMenu, TranslateMessage, HICON, IDI_APPLICATION, IMAGE_ICON, LR_SHARED, MF_GRAYED, MF_SEPARATOR, MF_STRING, MSG, SW_SHOWNORMAL, TPM_NONOTIFY,
+    SM_CXSMICON, SM_CYSMICON, TPM_RETURNCMD, TPM_RIGHTBUTTON, WINDOW_EX_STYLE, WINDOW_STYLE, WM_APP, WM_LBUTTONUP, WM_RBUTTONUP, WNDCLASSW,
 };
 
 const WM_TRAY: u32 = WM_APP + 1;
@@ -59,6 +59,18 @@ fn tooltip(s: &State) -> String {
     format!("Phone Deck {}\n{}\n{}", crate::VERSION, s.phone, s.adb)
 }
 
+/// The exe's own icon (resource 1, see build.rs) in the tray's size.
+fn icon() -> HICON {
+    unsafe {
+        let (w, h) = (GetSystemMetrics(SM_CXSMICON), GetSystemMetrics(SM_CYSMICON));
+        GetModuleHandleW(None)
+            .and_then(|exe| LoadImageW(Some(exe.into()), PCWSTR(1 as *const u16), IMAGE_ICON, w, h, LR_SHARED))
+            .map(|h| HICON(h.0))
+            .or_else(|_| LoadIconW(None, IDI_APPLICATION))
+            .unwrap_or_default()
+    }
+}
+
 fn notify(op: NOTIFY_ICON_MESSAGE, hwnd: HWND, tip: &str) {
     let mut nid = NOTIFYICONDATAW {
         cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -66,7 +78,7 @@ fn notify(op: NOTIFY_ICON_MESSAGE, hwnd: HWND, tip: &str) {
         uID: 1,
         uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
         uCallbackMessage: WM_TRAY,
-        hIcon: unsafe { LoadIconW(None, IDI_APPLICATION) }.unwrap_or_default(),
+        hIcon: icon(),
         ..Default::default()
     };
     for (dst, src) in nid.szTip.iter_mut().zip(tip.encode_utf16().take(127)) {

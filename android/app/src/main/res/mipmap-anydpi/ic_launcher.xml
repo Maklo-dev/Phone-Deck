@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Before Android 8 (no adaptive icons): the same picture on a black tile. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="72"
+    android:viewportHeight="72">
+    <path
+        android:fillColor="#FF000000"
+        android:pathData="M17,3h38a14,14 0 0 1 14,14v38a14,14 0 0 1 -14,14h-38a14,14 0 0 1 -14,-14v-38a14,14 0 0 1 14,-14z" />
+    <group
+        android:translateX="-18"
+        android:translateY="-18">
+        <path
+            android:pathData="M33,36h42a7,7 0 0 1 7,7v22a7,7 0 0 1 -7,7h-42a7,7 0 0 1 -7,-7v-22a7,7 0 0 1 7,-7z"
+            android:strokeColor="#FFFFFFFF"
+            android:strokeWidth="3.2" />
+        <path
+            android:fillColor="#FF6E6E6E"
+            android:pathData="M35.2,43.2h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM65.07,43.2h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM35.2,55.6h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM50.13,55.6h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2zM65.07,55.6h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2z" />
+        <path
+            android:fillColor="#FFFFFFFF"
+            android:pathData="M50.13,43.2h7.73a2,2 0 0 1 2,2v5.2a2,2 0 0 1 -2,2h-7.73a2,2 0 0 1 -2,-2v-5.2a2,2 0 0 1 2,-2z" />
+    </group>
+</vector>

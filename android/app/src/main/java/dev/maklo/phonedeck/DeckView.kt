@@ -211,16 +211,22 @@ class DeckView(context: Context) : View(context) {
         var gridTop = 0f
         var gridH = height.toFloat()
 
-        // Tabs, when there is more than one section: as wide as their names, or equal
-        // shares of the width when the names do not fit side by side.
+        // Tabs, when there is more than one section: as wide as their names, on as many
+        // lines as they need (a phone held upright).
         if (sections.size > 1) {
             val h = TAB_H * dp
             tabText.textSize = 12 * dp
-            val natural = sections.map { tabText.measureText(it.name.uppercase()) + 2 * TAB_PAD * dp }
-            val widths = if (natural.sum() <= width) natural else List(sections.size) { width.toFloat() / sections.size }
             var x = 0f
-            tabs = widths.map { w -> RectF(x, 0f, x + w, h).also { x += w } }
-            gridTop = h + gap
+            var y = 0f
+            tabs = sections.map {
+                val w = (tabText.measureText(it.name.uppercase()) + 2 * TAB_PAD * dp).coerceAtMost(width.toFloat())
+                if (x > 0f && x + w > width) {
+                    x = 0f
+                    y += h
+                }
+                RectF(x, y, x + w, y + h).also { x += w }
+            }
+            gridTop = y + h + gap
             gridH -= gridTop
         }
 
@@ -267,7 +273,7 @@ class DeckView(context: Context) : View(context) {
             while (tabText.textSize > 8 * dp && tabText.measureText(name) > r.width() - 8 * dp) tabText.textSize -= dp / 2
             c.drawText(name, r.centerX(), r.centerY() + tabText.textSize * 0.36f, tabText)
         }
-        val y = tabs[0].bottom
+        val y = tabs.last().bottom
         c.drawLine(0f, y, width.toFloat(), y, tabLine)
     }
 
@@ -357,11 +363,21 @@ class DeckView(context: Context) : View(context) {
         return text.substring(0, n).trimEnd() + "…"
     }
 
-    /** Power row: one line, grey rather than white, since these are rarely needed. */
+    /** Power row: grey rather than white, since these are rarely needed; two words may take two lines. */
     private fun drawPower(c: Canvas, text: String, r: RectF, inverted: Boolean) {
         label.color = if (inverted) Theme.BLACK else Theme.TEXT_2
         label.textSize = (15 * dp).coerceAtMost(r.height() * 0.34f)
-        fitWidth(text, r.width() - 16 * dp)
+        val maxW = r.width() - 16 * dp
+        val split = text.indexOf(' ')
+        if (split > 0 && label.measureText(text) > maxW) {
+            val lines = listOf(text.substring(0, split), text.substring(split + 1))
+            label.textSize = (13 * dp).coerceAtMost(r.height() * 0.3f)
+            for (line in lines) fitWidth(line, maxW)
+            c.drawText(lines[0], r.centerX(), r.centerY() - label.textSize * 0.2f, label)
+            c.drawText(lines[1], r.centerX(), r.centerY() + label.textSize * 0.95f, label)
+            return
+        }
+        fitWidth(text, maxW)
         c.drawText(text, r.centerX(), r.centerY() + label.textSize * 0.36f, label)
     }
 

@@ -28,6 +28,7 @@ import android.widget.PopupMenu
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
+import java.io.File
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -50,6 +51,9 @@ class MainActivity : Activity(), AgentClient.Listener {
     private lateinit var values: TextView
     private lateinit var list: ScrollView
     private lateinit var charts: ChartView
+
+    /** Shown over the charts until this phone has met an agent for the first time. */
+    private lateinit var firstSteps: TextView
     private lateinit var deck: DeckView
     private lateinit var nowPlaying: NowPlayingView
     private lateinit var mixer: MixerView
@@ -143,21 +147,16 @@ class MainActivity : Activity(), AgentClient.Listener {
         connection = barText(Theme.TEXT_3)
         phoneBattery = barText(Theme.TEXT_3)
         topBar = TopBar().apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
             for ((i, name) in TAB_NAMES.withIndex()) {
                 val tab = TextView(this@MainActivity).apply {
                     text = name
-                    textSize = 14f
                     letterSpacing = 0.04f
-                    setPadding((11 * dp).toInt(), 0, (11 * dp).toInt(), 0)
                     gravity = Gravity.CENTER_VERTICAL
                     setOnClickListener { showPage(i) }
                 }
                 tabs.add(tab)
-                addView(tab, LinearLayout.LayoutParams(-2, -1))
+                tabRow.addView(tab, LinearLayout.LayoutParams(-2, -1))
             }
-            addView(View(this@MainActivity), LinearLayout.LayoutParams(0, 1, 1f))
             // Chart window selector, shown on the charts page only.
             windowBar = LinearLayout(this@MainActivity).apply {
                 orientation = LinearLayout.HORIZONTAL
@@ -174,23 +173,27 @@ class MainActivity : Activity(), AgentClient.Listener {
                     addView(w, LinearLayout.LayoutParams(-2, -1))
                 }
             }
-            addView(windowBar, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = (14 * dp).toInt() })
-            addView(connection, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (14 * dp).toInt() })
-            addView(phoneBattery)
+            statusRow.addView(windowBar, LinearLayout.LayoutParams(-2, -1).apply { marginEnd = (14 * dp).toInt() })
+            statusRow.addView(connection, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = (14 * dp).toInt() })
+            statusRow.addView(phoneBattery)
         }
 
         // Long-term history on the phone: memory-mapped, opened once per process. Without
         // it (storage full or broken) the app still works, with the last 20 minutes only.
+        val debug = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        // Debug builds: `--ez demo true` keeps the made-up data of scripts/demo_agent.py
+        // out of the real history and settings.
+        val demo = debug && intent.getBooleanExtra("demo", false)
         store = HistoryStore.instance ?: try {
-            HistoryStore(filesDir, Tiles.CHART_KEYS).also { HistoryStore.instance = it }
+            val dir = if (demo) File(filesDir, "demo").apply { mkdirs() } else filesDir
+            HistoryStore(dir, Tiles.CHART_KEYS).also { HistoryStore.instance = it }
         } catch (e: Exception) {
             storeError = e.message ?: e.javaClass.simpleName
             null
         }
-        prefs = getSharedPreferences("ui", MODE_PRIVATE)
+        prefs = getSharedPreferences(if (demo) "demo" else "ui", MODE_PRIVATE)
         wakeTarget = Wake.load(prefs)
-        demoPcOff = (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE) != 0 &&
-            intent.getBooleanExtra("demo_pc_off", false)
+        demoPcOff = debug && intent.getBooleanExtra("demo_pc_off", false)
         powerView = PowerView(this).apply {
             visibility = View.GONE
             onPress = ::sendWake
@@ -209,6 +212,21 @@ class MainActivity : Activity(), AgentClient.Listener {
             setOnClickListener { cycleWindow() }
         }
         styleWindows(charts.windowIndex)
+        firstSteps = TextView(this).apply {
+            text = FIRST_STEPS
+            textSize = 15f
+            setTextColor(Theme.TEXT_2)
+            setLineSpacing(0f, 1.35f)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding((12 * dp).toInt(), 0, (12 * dp).toInt(), 0)
+            setBackgroundColor(Theme.BLACK)
+            isClickable = true // nothing to press under it yet
+            visibility = if (prefs.getBoolean(PREF_MET, false) || wakeTarget != null) View.GONE else View.VISIBLE
+        }
+        val chartsPage = FrameLayout(this).apply {
+            addView(charts, FrameLayout.LayoutParams(-1, -1))
+            addView(firstSteps, FrameLayout.LayoutParams(-1, -1))
+        }
         nowPlaying = NowPlayingView(this)
         deck = DeckView(this).apply {
             onPress = { id -> client.send(Proto.invoke(id)) }
@@ -249,12 +267,12 @@ class MainActivity : Activity(), AgentClient.Listener {
                 addView(values)
             })
         }
-        pages = listOf(charts, deckPage, mixer, notifications, list)
+        pages = listOf(chartsPage, deckPage, mixer, notifications, list)
         val content = FrameLayout(this).apply { pages.forEach { addView(it, FrameLayout.LayoutParams(-1, -1)) } }
 
         shell = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            addView(topBar, LinearLayout.LayoutParams(-1, (40 * dp).toInt()))
+            addView(topBar, LinearLayout.LayoutParams(-1, -2))
             addView(content, LinearLayout.LayoutParams(-1, 0, 1f).apply { topMargin = (6 * dp).toInt() })
         }
         val margin = (SHIFT_DP + 8) * dp
@@ -395,7 +413,7 @@ class MainActivity : Activity(), AgentClient.Listener {
             t.setTextColor(if (i == index) Theme.WHITE else Theme.TEXT_3)
             t.typeface = if (i == index) Theme.medium else Theme.regular
         }
-        windowBar.visibility = if (charts.visibility == View.VISIBLE) View.VISIBLE else View.GONE
+        windowBar.visibility = if (index == 0) View.VISIBLE else View.GONE
         if (list.visibility == View.VISIBLE) renderList()
         if (notifications.visibility == View.VISIBLE) notifications.refreshAges()
         ui.removeCallbacks(pollMixer)
@@ -423,41 +441,63 @@ class MainActivity : Activity(), AgentClient.Listener {
     }
 
     /**
-     * The top bar stays on one line: when the tabs, the whole window selector and
-     * the status do not fit (a narrow phone, a long "disconnected" reason), the
-     * selector shows only the chosen window, which opens a menu with all of them.
-     * Decided from natural widths, the selector's included even while it is
-     * hidden, so it does not flip back and forth between pages or layout passes.
+     * Tabs on the left; the chart windows, the connection and the phone's battery on
+     * the right. When the whole window selector does not fit next to them, it shows
+     * only the chosen window, which opens a menu with all of them. When not even that
+     * fits (a phone held upright), the bar takes two lines: the tabs, shrunk to the
+     * width if they must, then the rest. Decided from natural widths, the selector's
+     * included even while it is hidden, so the bar does not change between pages.
      */
     private inner class TopBar : LinearLayout(this@MainActivity) {
+        val tabRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL }
+        val statusRow = LinearLayout(context).apply { gravity = Gravity.CENTER_VERTICAL or Gravity.END }
         var compact = false
             private set
+        private var twoLines = false
+        private var tabScale = 0f
+        private val rowHeight = (40 * resources.displayMetrics.density).toInt()
+
+        init {
+            addView(tabRow, LayoutParams(-2, rowHeight))
+            addView(statusRow, LayoutParams(0, rowHeight, 1f))
+        }
 
         override fun onMeasure(widthSpec: Int, heightSpec: Int) {
-            val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
-            var need = paddingLeft + paddingRight
-            for (i in 0 until childCount) {
-                val c = getChildAt(i)
-                val lp = c.layoutParams as LayoutParams
-                if ((c.visibility == GONE && c !== windowBar) || lp.weight > 0f) continue
-                need += lp.marginStart + lp.marginEnd
-                if (c === windowBar) {
-                    need += c.paddingLeft + c.paddingRight
-                    for (w in windowTabs) {
-                        w.measure(free, free)
-                        need += w.measuredWidth
-                    }
-                } else {
-                    c.measure(free, free)
-                    need += c.measuredWidth
-                }
+            val width = MeasureSpec.getSize(widthSpec) - paddingLeft - paddingRight
+            val margin = (14 * resources.displayMetrics.density).toInt()
+            scaleTabs(1f)
+            val tabsWidth = tabs.sumOf { natural(it) }
+            val status = natural(connection) + natural(phoneBattery) + 2 * margin
+            val lines = tabsWidth + windowTabs.maxOf { natural(it) } + status > width
+            val fold = (if (lines) 0 else tabsWidth) + windowTabs.sumOf { natural(it) } + status > width
+            if (lines != twoLines) {
+                twoLines = lines
+                orientation = if (lines) VERTICAL else HORIZONTAL
+                tabRow.layoutParams = LayoutParams(if (lines) -1 else -2, rowHeight)
+                statusRow.layoutParams = if (lines) LayoutParams(-1, rowHeight) else LayoutParams(0, rowHeight, 1f)
             }
-            val fits = need <= MeasureSpec.getSize(widthSpec)
-            if (compact == fits) {
-                compact = !fits
+            if (lines && tabsWidth > width) scaleTabs(width.toFloat() / tabsWidth)
+            if (fold != compact) {
+                compact = fold
                 styleWindows(charts.windowIndex)
             }
             super.onMeasure(widthSpec, heightSpec)
+        }
+
+        private fun natural(v: View): Int {
+            val free = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+            v.measure(free, free)
+            return v.measuredWidth
+        }
+
+        private fun scaleTabs(scale: Float) {
+            if (scale == tabScale) return
+            tabScale = scale
+            val pad = (11 * scale * resources.displayMetrics.density).toInt()
+            for (t in tabs) {
+                t.textSize = 14 * scale
+                t.setPadding(pad, 0, pad, 0)
+            }
         }
     }
 
@@ -587,6 +627,10 @@ class MainActivity : Activity(), AgentClient.Listener {
         runOnUiThread {
             applyHello(hello)
             setConnection(host.ifEmpty { "PC" }, true)
+            if (firstSteps.visibility == View.VISIBLE) {
+                firstSteps.visibility = View.GONE
+                prefs.edit().putBoolean(PREF_MET, true).apply()
+            }
         }
     }
 
@@ -694,7 +738,7 @@ class MainActivity : Activity(), AgentClient.Listener {
         lastFrameAt = now
         frames++
         bytes += wireBytes
-        if (list.visibility == View.VISIBLE) renderList(gap) else if (charts.visibility == View.VISIBLE) charts.invalidate()
+        if (list.visibility == View.VISIBLE) renderList(gap) else if (charts.isShown) charts.invalidate()
     }
 
     // ---- phone battery (UI thread: receiver runs on the main looper) ----
@@ -803,6 +847,13 @@ class MainActivity : Activity(), AgentClient.Listener {
         const val PAGE_NOTIFICATIONS = 3
         const val PREF_WINDOW = "chart_window"
         const val PREF_TILES = "chart_tiles"
+
+        /** An agent has answered at least once: no first steps any more. */
+        const val PREF_MET = "met_agent"
+        const val FIRST_STEPS = "Pierwsze uruchomienie\n\n" +
+            "1.  Na PC z Windows zainstaluj agenta:\n     maklo-dev.github.io/Phone-Deck\n" +
+            "2.  W telefonie włącz debugowanie USB\n     (Opcje programisty)\n" +
+            "3.  Podłącz telefon kablem do PC\n     i zezwól na debugowanie"
 
         /** `UsbManager.ACTION_USB_STATE` (hidden in the SDK, sticky, sent by the system). */
         const val USB_STATE = "android.hardware.usb.action.USB_STATE"

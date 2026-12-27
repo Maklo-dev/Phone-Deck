@@ -10,4 +10,10 @@
         publisher="CN=PhoneDeck Local Dev"
         packageName="PhoneDeck.Agent"
         applicationId="Agent" />
+  <!-- A sharp tray icon and menu on scaled displays. -->
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <dpiAwareness xmlns="http://schemas.microsoft.com/SMI/2016/WindowsSettings">PerMonitorV2, PerMonitor</dpiAwareness>
+    </windowsSettings>
+  </application>
 </assembly>

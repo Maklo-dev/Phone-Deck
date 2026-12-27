@@ -33,10 +33,22 @@ class MixerView(context: Context) : ScrollView(context) {
     private val rows = LinkedHashMap<Long, Row>()
     private var shownPids: List<Long> = emptyList()
 
+    /** Too narrow for name, slider, value and mute on one line (a phone held upright). */
+    private var narrow = false
+
     init {
         isVerticalScrollBarEnabled = false
         addView(column)
         column.addView(label("łączenie…"))
+    }
+
+    override fun onSizeChanged(w: Int, h: Int, oldw: Int, oldh: Int) {
+        super.onSizeChanged(w, h, oldw, oldh)
+        val now = w < 520 * dp
+        if (now != narrow) {
+            narrow = now
+            shownPids = emptyList() // the next state from the PC builds the rows anew
+        }
     }
 
     private fun label(text: String) = TextView(context).apply {
@@ -115,11 +127,12 @@ class MixerView(context: Context) : ScrollView(context) {
             }
         })
         mute.setOnClickListener { onMute(pid, !row.muted) }
+        if (narrow) column.addView(name, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (10 * dp).toInt() })
         column.addView(LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             minimumHeight = (52 * dp).toInt()
-            addView(name, LinearLayout.LayoutParams((190 * dp).toInt(), -2))
+            if (!narrow) addView(name, LinearLayout.LayoutParams((190 * dp).toInt(), -2))
             addView(seek, LinearLayout.LayoutParams(0, -2, 1f))
             addView(value, LinearLayout.LayoutParams((44 * dp).toInt(), -2))
             addView(mute, LinearLayout.LayoutParams((104 * dp).toInt(), -2).apply { marginStart = (12 * dp).toInt() })
