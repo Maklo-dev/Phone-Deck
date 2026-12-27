@@ -1,4 +1,5 @@
 //! Stand-in for the phone: connects, subscribes, prints values and wire stats.
+//! It is not paired, so it needs an agent started with `--no-auth`.
 //!
 //! usage: deck-probe [interval_ms=500] [seconds=10] [--quiet] [--port N]
 
@@ -8,14 +9,15 @@ use std::net::TcpStream;
 use std::time::{Duration, Instant};
 
 fn main() -> io::Result<()> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    let quiet = args.iter().any(|a| a == "--quiet");
-    let port = args
-        .iter()
-        .position(|a| a == "--port")
-        .and_then(|i| args.get(i + 1)?.parse().ok())
-        .unwrap_or(DEFAULT_PORT);
-    let nums: Vec<u64> = args.iter().filter_map(|a| a.parse().ok()).collect();
+    let (mut quiet, mut port, mut nums) = (false, DEFAULT_PORT, Vec::<u64>::new());
+    let mut args = std::env::args().skip(1);
+    while let Some(a) = args.next() {
+        match a.as_str() {
+            "--quiet" => quiet = true,
+            "--port" => port = args.next().and_then(|v| v.parse().ok()).unwrap_or(DEFAULT_PORT),
+            _ => nums.extend(a.parse::<u64>().ok()),
+        }
+    }
     let interval_ms = nums.first().copied().unwrap_or(500) as u32;
     let secs = nums.get(1).copied().unwrap_or(10);
 
@@ -23,8 +25,12 @@ fn main() -> io::Result<()> {
     let mut buf = Vec::new();
     write_msg(&mut s, &ClientMsg::Subscribe { interval_ms }, &mut buf)?;
 
-    let ServerMsg::Hello { version, host, metrics } = read_msg(&mut s, &mut buf)? else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected Hello"));
+    let (version, host, metrics) = match read_msg(&mut s, &mut buf)? {
+        ServerMsg::Hello { version, host, metrics } => (version, host, metrics),
+        ServerMsg::Challenge { .. } => {
+            return Err(io::Error::other("the agent talks only to the paired phone: start it with --no-auth"))
+        }
+        _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "expected Hello")),
     };
     let hello_bytes = buf.len() + 4;
     println!("host {host}, protocol v{version}, {} metrics, hello {hello_bytes} B", metrics.len());

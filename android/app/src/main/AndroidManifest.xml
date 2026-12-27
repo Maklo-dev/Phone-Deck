@@ -19,5 +19,11 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- The pairing key from the agent, sent with `am broadcast` over adb. Only adb's shell holds
+             DUMP, so no other app can send a key or see this one. -->
+        <receiver
+            android:name=".PairReceiver"
+            android:exported="true"
+            android:permission="android.permission.DUMP" />
     </application>
 </manifest>

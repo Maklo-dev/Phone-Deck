@@ -122,6 +122,14 @@ class ProtoVectorsTest {
     }
 
     @Test
+    fun challengeAndAuth() {
+        val c = decode("server_challenge") as ServerMsg.Challenge
+        assertEquals(Proto.VERSION, c.version)
+        assertArrayEquals(ByteArray(16) { (0xa0 + it).toByte() }, c.nonce)
+        assertArrayEquals(vector("client_auth"), Proto.auth(ByteArray(32) { (0xff - it).toByte() }))
+    }
+
+    @Test
     fun actionClock() {
         assertEquals(ServerMsg.ActionClock(5, Clock(3_723_000, true)), decode("server_action_clock"))
         assertEquals(ServerMsg.ActionClock(300, Clock(59_999, false)), decode("server_action_clock_stopped"))

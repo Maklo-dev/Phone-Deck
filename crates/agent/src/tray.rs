@@ -56,7 +56,7 @@ fn update(f: impl FnOnce(&mut State)) {
 }
 
 fn tooltip(s: &State) -> String {
-    format!("Phone Deck\n{}\n{}", s.phone, s.adb)
+    format!("Phone Deck {}\n{}\n{}", crate::VERSION, s.phone, s.adb)
 }
 
 fn notify(op: NOTIFY_ICON_MESSAGE, hwnd: HWND, tip: &str) {
@@ -152,7 +152,9 @@ unsafe fn show_menu(hwnd: HWND) {
         (s.phone.clone(), s.adb.clone())
     };
     let Ok(menu) = CreatePopupMenu() else { return };
+    let title = format!("Phone Deck {}", crate::VERSION);
     for (flags, id, text) in [
+        (MF_STRING | MF_GRAYED, 0, title.as_str()),
         (MF_STRING | MF_GRAYED, 0, phone.as_str()),
         (MF_STRING | MF_GRAYED, 0, adb.as_str()),
         (MF_SEPARATOR, 0, ""),

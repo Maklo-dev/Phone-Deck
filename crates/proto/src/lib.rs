@@ -1,16 +1,17 @@
 //! Wire protocol shared by the PC agent and the phone.
 //!
 //! Framing: `u32 little-endian length` + postcard body.
-//! Flow: phone connects -> sends `Subscribe` -> agent answers `Hello` with the
-//! metric catalog -> agent streams `Frame`s carrying only values that changed.
+//! Flow: phone connects -> sends `Subscribe` -> agent asks for proof that the
+//! phone is paired (`Challenge`), phone answers (`Auth`) -> agent sends `Hello`
+//! with the metric catalog, then `Frame`s carrying only values that changed.
 
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
 use std::io::{self, Read, Write};
 
 /// Bumped on every change that is not purely additive (2: actions on notifications,
-/// 3: power buttons and confirmation on deck buttons). The phone refuses an agent
-/// with a different version instead of misreading it.
-pub const PROTOCOL_VERSION: u16 = 3;
+/// 3: power buttons and confirmation on deck buttons, 4: pairing). The phone refuses
+/// an agent with a different version instead of misreading it.
+pub const PROTOCOL_VERSION: u16 = 4;
 pub const DEFAULT_PORT: u16 = 47800;
 const MAX_FRAME: usize = 1 << 20;
 
@@ -91,6 +92,11 @@ pub enum ServerMsg {
     /// A clock after a button's state text, e.g. "NAGRYWA 12:34" while OBS records.
     /// The phone keeps a running one ticking by itself; `None` removes it.
     ActionClock { id: u16, clock: Option<Clock> },
+    /// The agent's first message, before anything about the PC: every app on the phone
+    /// can reach the forwarded port, so the phone has to prove that it is the paired
+    /// Phone Deck app. Answered with `ClientMsg::Auth`. An agent run with `--no-auth`
+    /// goes straight to `Hello`.
+    Challenge { version: u16, nonce: [u8; 16] },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
@@ -241,6 +247,9 @@ pub enum ClientMsg {
     NotificationAction { id: u32, index: u8 },
     /// Remove every notification from the Windows action center.
     ClearNotifications,
+    /// Answer to `Challenge`: HMAC-SHA256 of its nonce with the pairing key. A phone
+    /// that has no key yet sends zeros, and gets the key from the agent over adb.
+    Auth { proof: [u8; 32] },
 }
 
 /// Values as Android reports them (`ACTION_BATTERY_CHANGED`, `BatteryManager`).

@@ -222,8 +222,6 @@ fn read(s: &Session) -> windows::core::Result<MediaInfo> {
     })
 }
 
-/// The name the Start menu shows for an app id ("1758567194" -> "Opera"), with
-/// a string-based fallback. Shell lookups are cached per id.
 /// A media command for one app's session (`apps`: process-like names such as
 /// "spotify", matched in its app id), or for the current session when empty.
 /// Works without bringing the app to the front.
@@ -275,6 +273,8 @@ pub fn command(cmd: MediaCmd, apps: &[String]) -> Result<(), String> {
     }
 }
 
+/// The name the Start menu shows for an app id ("1758567194" -> "Opera"), with
+/// a string-based fallback. Shell lookups are cached per id.
 fn app_name(aumid: &str) -> String {
     static CACHE: Mutex<Option<std::collections::HashMap<String, String>>> = Mutex::new(None);
     let mut cache = CACHE.lock().unwrap();

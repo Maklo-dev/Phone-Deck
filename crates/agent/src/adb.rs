@@ -18,6 +18,8 @@ use std::time::{Duration, Instant};
 const ADB_SERVER: ([u8; 4], u16) = ([127, 0, 0, 1], 5037);
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 const MAX_BACKOFF: Duration = Duration::from_secs(30);
+/// The phone app's package (android/app/build.gradle.kts).
+const APP: &str = "dev.maklo.phonedeck";
 
 /// adb.exe from DECK_ADB, ANDROID_HOME, ANDROID_SDK_ROOT, the Android Studio default, or PATH.
 pub fn find_adb() -> Option<PathBuf> {
@@ -56,13 +58,18 @@ fn watch(adb_exe: Option<&Path>, port: u16) {
     loop {
         match connect() {
             Ok(s) => {
-                backoff = Duration::from_secs(1);
+                let since = Instant::now();
                 match track(s, port) {
                     Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => log!("adb: server stopped"),
-                    Err(e) => log!("adb: {e}"),
+                    Err(e) => log!("adb: {e} (is adb up to date?)"),
                     Ok(()) => {}
                 }
-                continue; // reconnect (or restart the server) right away
+                if since.elapsed() >= Duration::from_secs(5) {
+                    backoff = Duration::from_secs(1);
+                    continue; // it worked until now: reconnect (or restart the server) right away
+                }
+                // Turned away at once, e.g. by an adb too old for track-devices-l: wait
+                // below, longer each time, instead of asking in a busy loop.
             }
             // On Windows a closed local port is only reported after ~2 s of SYN
             // retries; a live local server answers in well under 1 s, so a
@@ -158,6 +165,51 @@ fn reverse(serial: &str, port: u16) -> io::Result<()> {
     request(&mut s, &format!("host:transport:{serial}"))?;
     request(&mut s, &format!("reverse:forward:tcp:{port};tcp:{port}"))?;
     status(&mut s) // the device's reverse service answers with its own status
+}
+
+/// Gives the pairing key (see auth.rs) to the Phone Deck app on every connected phone:
+/// a broadcast to its `PairReceiver`, which takes it only from adb's shell. True if an
+/// app took it. Needs only a running adb server, not the watcher above.
+pub fn send_pairing_key(hex: &str) -> bool {
+    let command = format!("am broadcast -n {APP}/.PairReceiver --es key {hex}");
+    let mut taken = false;
+    for serial in devices().unwrap_or_default() {
+        match shell(&serial, &command) {
+            // The receiver answers with result 1; without the app nobody answers (0).
+            Ok(out) if out.contains("result=1") => {
+                log!("pairing: {serial} has the key now");
+                taken = true;
+            }
+            Ok(_) => log!("pairing: no Phone Deck app on {serial} took the key"),
+            Err(e) => log!("pairing: cannot reach {serial} over adb: {e}"),
+        }
+    }
+    taken
+}
+
+/// Serials of the phones that are connected and allow this PC.
+fn devices() -> io::Result<Vec<String>> {
+    let mut s = connect()?;
+    s.set_read_timeout(Some(Duration::from_secs(5)))?;
+    request(&mut s, "host:devices")?;
+    let list = read_payload(&mut s)?;
+    Ok(list
+        .lines()
+        .filter_map(|l| l.split_once('\t'))
+        .filter(|(_, state)| state.trim() == "device")
+        .map(|(serial, _)| serial.to_string())
+        .collect())
+}
+
+/// `adb -s SERIAL shell COMMAND`: its output, once it has ended.
+fn shell(serial: &str, command: &str) -> io::Result<String> {
+    let mut s = connect()?;
+    s.set_read_timeout(Some(Duration::from_secs(8)))?;
+    request(&mut s, &format!("host:transport:{serial}"))?;
+    request(&mut s, &format!("shell:{command}"))?;
+    let mut out = Vec::new();
+    s.read_to_end(&mut out)?;
+    Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
 fn connect() -> io::Result<TcpStream> {

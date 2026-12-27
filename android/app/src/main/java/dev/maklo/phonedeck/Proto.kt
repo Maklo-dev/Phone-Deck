@@ -12,7 +12,7 @@ object Proto {
     const val PORT = 47800
 
     /** Must equal `PROTOCOL_VERSION` in crates/proto; an agent with another one is refused. */
-    const val VERSION = 3
+    const val VERSION = 4
     const val MAX_FRAME = 1 shl 20
 
     /** ClientMsg::Subscribe { interval_ms } */
@@ -93,6 +93,7 @@ object Proto {
                 id = r.int(),
                 clock = if (!r.bool()) null else Clock(elapsedMs = r.varint(), running = r.bool()),
             )
+            14 -> ServerMsg.Challenge(version = r.int(), nonce = ByteArray(16) { r.u8().toByte() })
             6 -> ServerMsg.Notifications(
                 NotificationsState(
                     available = r.bool(),
@@ -147,6 +148,12 @@ object Proto {
 
     /** ClientMsg::ClearNotifications */
     fun clearNotifications(): ByteArray = frame(byteArrayOf(9))
+
+    /** ClientMsg::Auth { proof } ([u8; 32]: 32 raw bytes, no length). */
+    fun auth(proof: ByteArray): ByteArray {
+        require(proof.size == Pairing.KEY_BYTES) { "a proof is ${Pairing.KEY_BYTES} bytes" }
+        return frame(byteArrayOf(10) + proof)
+    }
 
     /** ClientMsg::SetMute { pid, muted } */
     fun setMute(pid: Long, muted: Boolean): ByteArray =
@@ -283,6 +290,9 @@ sealed interface ServerMsg {
 
     /** A clock after button [id]'s state text (OBS recording time); null removes it. */
     data class ActionClock(val id: Int, val clock: Clock?) : ServerMsg
+
+    /** The agent's first message: sign [nonce] to prove this is the paired app (see [Pairing]). */
+    class Challenge(val version: Int, val nonce: ByteArray) : ServerMsg
 
     /** A message from a newer agent; ignored. */
     data class Unknown(val tag: Int) : ServerMsg

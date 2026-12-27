@@ -53,12 +53,15 @@ pub fn target() -> Option<WakeTarget> {
     })
 }
 
-/// One line for the log and `deck-agent --wake`.
-pub fn describe(t: &WakeTarget) -> String {
+/// One line for `deck-agent --wake`, and for the log without the whole MAC address
+/// (`full` false): people paste logs into bug reports.
+pub fn describe(t: &WakeTarget, full: bool) -> String {
     let [a, b, c, d] = t.ipv4;
     let mask = if t.prefix == 0 { 0 } else { u32::MAX << (32 - t.prefix.min(32) as u32) };
     let bcast = (u32::from_be_bytes(t.ipv4) | !mask).to_be_bytes();
-    let mac = t.mac.iter().map(|x| format!("{x:02x}")).collect::<Vec<_>>().join(":");
+    let mac: Vec<String> =
+        t.mac.iter().enumerate().map(|(i, x)| if full || i < 3 { format!("{x:02x}") } else { "xx".into() }).collect();
+    let mac = mac.join(":");
     let armed = match t.armed {
         Some(true) => "Windows lets it wake the PC",
         Some(false) => "Windows does NOT let it wake the PC (Device Manager > adapter > Power Management)",

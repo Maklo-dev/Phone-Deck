@@ -10,8 +10,16 @@ import java.util.concurrent.Executors
 /**
  * Connects to the PC agent on 127.0.0.1 (forwarded over USB by `adb reverse`)
  * and reconnects forever while running. Callbacks arrive on the client thread.
+ *
+ * [proof] answers the agent's challenge (see [Pairing]). On the first contact with
+ * a PC the answer is wrong: the agent hangs up and sends the key over adb, and the
+ * next try, a moment later, gets in.
  */
-class AgentClient(private val intervalMs: Int, private val listener: Listener) {
+class AgentClient(
+    private val intervalMs: Int,
+    private val listener: Listener,
+    private val proof: (nonce: ByteArray) -> ByteArray,
+) {
 
     interface Listener {
         fun onStatus(text: String)
@@ -75,20 +83,32 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
         t.interrupt()
     }
 
+    /** Waits before the next try, unless a pairing key arrived since [keyVersion] was read. */
+    private fun pause(ms: Long, keyVersion: Int) {
+        val until = System.nanoTime() + ms * 1_000_000
+        try {
+            while (running && Pairing.version == keyVersion && System.nanoTime() < until) Thread.sleep(50)
+        } catch (_: InterruptedException) {
+        }
+    }
+
     private fun loop() {
         while (running) {
+            val keyVersion = Pairing.version
+            var unpaired = false
             try {
                 listener.onStatus("łączenie z 127.0.0.1:${Proto.PORT}…")
                 Socket().use { s ->
                     socket = s
                     s.tcpNoDelay = true
                     s.connect(InetSocketAddress("127.0.0.1", Proto.PORT), 2000)
+                    // The agent sends a frame twice a second: silence this long means the link is dead.
+                    s.soTimeout = SILENCE_MS
                     val o = s.getOutputStream()
                     synchronized(o) {
                         o.write(Proto.subscribe(intervalMs))
                         o.flush()
                     }
-                    out = o
 
                     val input = DataInputStream(BufferedInputStream(s.getInputStream()))
                     var buf = ByteArray(4096)
@@ -101,6 +121,8 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.Hello -> {
                                 // Later messages would be misread by a different protocol version.
                                 if (msg.version != Proto.VERSION) throw VersionMismatch(msg.version)
+                                unpaired = false
+                                out = o // from here on the agent listens to more than the proof
                                 listener.onStatus("połączono")
                                 listener.onHello(msg)
                             }
@@ -117,6 +139,14 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                             is ServerMsg.ActiveSection -> listener.onActiveSection(msg.index)
                             is ServerMsg.ActionLabel -> listener.onActionLabel(msg.id, msg.label)
                             is ServerMsg.ActionClock -> listener.onActionClock(msg.id, msg.clock)
+                            is ServerMsg.Challenge -> {
+                                if (msg.version != Proto.VERSION) throw VersionMismatch(msg.version)
+                                unpaired = true // until Hello says otherwise
+                                synchronized(o) {
+                                    o.write(Proto.auth(proof(msg.nonce)))
+                                    o.flush()
+                                }
+                            }
                             is ServerMsg.Unknown -> {}
                         }
                     }
@@ -124,20 +154,17 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
             } catch (e: VersionMismatch) {
                 if (running) {
                     listener.onStatus("niezgodna wersja: agent v${e.agent}, apka v${Proto.VERSION}; zaktualizuj")
-                    try {
-                        Thread.sleep(10_000)
-                    } catch (_: InterruptedException) {
-                    }
+                    pause(10_000, keyVersion)
                 }
             } catch (e: Exception) {
                 if (running) {
                     // With adb reverse the phone-side connect succeeds even when the agent
                     // is down; the stream then just ends (EOF), which lands here too.
-                    listener.onStatus("brak połączenia (${e.javaClass.simpleName}: ${e.message}), ponowna próba za 2 s")
-                    try {
-                        Thread.sleep(2000)
-                    } catch (_: InterruptedException) {
-                    }
+                    listener.onStatus(
+                        if (unpaired) "parowanie z PC: czekam na klucz od agenta (przez adb)"
+                        else "brak połączenia (${e.javaClass.simpleName}: ${e.message}), ponowna próba za 2 s",
+                    )
+                    pause(2_000, keyVersion)
                 }
             } finally {
                 if (running) { // a stopped worker must not clear its successor's socket
@@ -146,5 +173,9 @@ class AgentClient(private val intervalMs: Int, private val listener: Listener) {
                 }
             }
         }
+    }
+
+    private companion object {
+        const val SILENCE_MS = 15_000
     }
 }

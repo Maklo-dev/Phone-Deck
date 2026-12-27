@@ -282,7 +282,8 @@ pub fn act(id: u32, index: u8) -> Result<String, String> {
         // Shell calls want a single-threaded COM apartment: a thread of their own.
         Payload::Link(url) => {
             let host = extract::link_host(&url);
-            on_own_thread(move || actions::launch(&url, ""))?;
+            // The error would name the whole link, which may be private, in the log.
+            on_own_thread(move || actions::launch(&url, "")).map_err(|_| format!("nie można otworzyć {host}"))?;
             Ok(format!("otwarto {host} na PC"))
         }
         Payload::App(aumid) => {

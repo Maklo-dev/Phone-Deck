@@ -7,6 +7,7 @@ mod logging;
 mod actions;
 mod adb;
 mod audio;
+mod auth;
 mod clipboard;
 mod crash;
 mod eco;
@@ -38,6 +39,7 @@ usage: deck-agent [options]
   --port N          TCP port on 127.0.0.1 (default 47800)
   --adb PATH        adb.exe to use (default: DECK_ADB, ANDROID_HOME, PATH)
   --no-adb          do not watch adb / set up `adb reverse`
+  --no-auth         do not ask who connects (for deck-probe): any app on the phone gets in
   --no-tray         no tray icon
   --no-eco          no EcoQoS / low priority
   --power-dry-run   power buttons (lock, sleep, restart, shut down) only log what they would do
@@ -45,17 +47,21 @@ usage: deck-agent [options]
   --media           print what is playing and exit
   --mic             print whether the default microphone is muted and exit
   --resolve         print the DaVinci Resolve keys the deck presses (from Resolve's settings) and exit
-  --wake           print the network adapter the phone wakes this PC through and exit
+  --wake            print the network adapter the phone wakes this PC through and exit
   --test-notification  show a Windows notification with a sample code and link
                     (installed deck-agentw.exe only: it needs package identity)
   --install         copy deck-agentw.exe to %LOCALAPPDATA%\\PhoneDeck, start it with Windows
   --uninstall       remove the autostart entry
-  --bench [ms] [n]  cost of each sensor per sample";
+  --bench [ms] [n]  cost of each sensor per sample
+  --version         print the version and exit";
+
+pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub struct Options {
     pub port: u16,
     pub adb: Option<PathBuf>,
     pub no_adb: bool,
+    pub no_auth: bool,
     pub no_tray: bool,
     pub no_eco: bool,
     pub power_dry_run: bool,
@@ -72,11 +78,19 @@ enum Command {
     Install,
     Uninstall,
     Bench(u64, u32),
+    Version,
 }
 
 fn parse_args() -> Result<(Command, Options), String> {
-    let mut opts =
-        Options { port: DEFAULT_PORT, adb: None, no_adb: false, no_tray: false, no_eco: false, power_dry_run: false };
+    let mut opts = Options {
+        port: DEFAULT_PORT,
+        adb: None,
+        no_adb: false,
+        no_auth: false,
+        no_tray: false,
+        no_eco: false,
+        power_dry_run: false,
+    };
     let mut cmd = Command::Run;
     let mut it = std::env::args().skip(1).peekable();
     while let Some(a) = it.next() {
@@ -84,6 +98,7 @@ fn parse_args() -> Result<(Command, Options), String> {
             "--port" => opts.port = it.next().and_then(|v| v.parse().ok()).ok_or("--port needs a number")?,
             "--adb" => opts.adb = Some(it.next().ok_or("--adb needs a path")?.into()),
             "--no-adb" => opts.no_adb = true,
+            "--no-auth" => opts.no_auth = true,
             "--no-tray" => opts.no_tray = true,
             "--no-eco" => opts.no_eco = true,
             "--power-dry-run" => opts.power_dry_run = true,
@@ -101,6 +116,7 @@ fn parse_args() -> Result<(Command, Options), String> {
                 let rounds = num(40) as u32;
                 cmd = Command::Bench(interval, rounds);
             }
+            "-V" | "--version" => cmd = Command::Version,
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown option: {other}")),
         }
@@ -157,7 +173,7 @@ pub fn run() -> i32 {
             let took = t.elapsed().as_secs_f64() * 1e3;
             return match target {
                 Some(w) => {
-                    println!("the phone wakes this PC through: {}", wake::describe(&w));
+                    println!("the phone wakes this PC through: {}", wake::describe(&w, true));
                     println!("(looked up in {took:.0} ms)");
                     0
                 }
@@ -178,6 +194,10 @@ pub fn run() -> i32 {
                 eco::enable();
             }
             bench(interval, rounds);
+            return 0;
+        }
+        Command::Version => {
+            println!("deck-agent {VERSION} (protocol {PROTOCOL_VERSION})");
             return 0;
         }
         Command::Run => {}
@@ -221,15 +241,35 @@ pub fn run() -> i32 {
     } else {
         tray::set_adb("adb: wyłączony (--no-adb)");
     }
+    let key = if opts.no_auth {
+        log!("pairing is off (--no-auth): every app on the phone can use this agent");
+        None
+    } else {
+        Some(auth::Key::load())
+    };
     tray::set_phone("czeka na telefon");
     eco::trim_memory();
 
     // Blocking accept: with no phone connected the agent does zero work and
     // holds no sensors (no nvml.dll, no PDH query).
+    let mut refused = String::new();
     for stream in listener.incoming() {
         match stream {
-            Ok(s) => {
+            Ok(mut s) => {
                 let peer = s.peer_addr().ok();
+                // Before anything else: a stranger costs no sensors and learns nothing.
+                let interval_ms = match auth::handshake(&mut s, key.as_ref()) {
+                    Ok(ms) => ms,
+                    Err(why) => {
+                        // The phone tries again every 2 s: say the same thing once.
+                        if refused != why {
+                            log!("client {peer:?} refused: {why}");
+                            refused = why;
+                        }
+                        continue;
+                    }
+                };
+                refused.clear();
                 let t = Instant::now();
                 let mut catalog = Catalog::default();
                 let mut sensors = Sensors::new(&mut catalog);
@@ -240,7 +280,7 @@ pub fn run() -> i32 {
                     t.elapsed().as_secs_f64() * 1e3
                 );
                 tray::set_phone("telefon połączony");
-                if let Err(e) = serve(s, &catalog, &mut sensors) {
+                if let Err(e) = serve(s, interval_ms, &catalog, &mut sensors) {
                     log!("client {peer:?} dropped: {e}");
                 }
                 drop(sensors);
@@ -376,15 +416,9 @@ fn reply(out: &Mutex<TcpStream>, id: u16, result: Result<(), String>) {
     let _ = write_msg(&mut *out.lock().unwrap(), &msg, &mut Vec::new());
 }
 
-fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io::Result<()> {
-    stream.set_nodelay(true)?;
+/// One phone session, after [`auth::handshake`] let the phone in.
+fn serve(stream: TcpStream, interval_ms: u32, catalog: &Catalog, sensors: &mut Sensors) -> io::Result<()> {
     let mut buf = Vec::with_capacity(256);
-
-    // The first message must be a Subscribe.
-    let first: ClientMsg = read_msg(&mut stream, &mut buf)?;
-    let ClientMsg::Subscribe { interval_ms } = first else {
-        return Err(io::Error::new(io::ErrorKind::InvalidData, "expected Subscribe"));
-    };
 
     let ctl = Arc::new(Control {
         interval_ms: AtomicU32::new(clamp_interval(interval_ms)),
@@ -447,7 +481,8 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                     let _ = thread::Builder::new().name("notify-action".into()).spawn(move || {
                         let result = notify::act(id, index);
                         match &result {
-                            Ok(m) => log!("notification {id} action {index}: {m}"),
+                            // Not the message: it may hold a one-time code, and logs get shared.
+                            Ok(_) => log!("notification {id} action {index} done"),
                             Err(e) => log!("notification {id} action {index} failed: {e}"),
                         }
                         let (ok, message) = match result {
@@ -466,6 +501,7 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
                     send_audio(&reader_out);
                     continue;
                 }
+                Ok(ClientMsg::Auth { .. }) => continue, // only the handshake asks for it
                 // A whole frame we cannot decode (e.g. a newer phone app): skip it, stay connected.
                 Err(e) if e.kind() == io::ErrorKind::InvalidData => {
                     log!("ignoring a message this agent does not understand: {e}");
@@ -497,7 +533,7 @@ fn serve(mut stream: TcpStream, catalog: &Catalog, sensors: &mut Sensors) -> io:
     let _ = thread::Builder::new().name("wake-target".into()).spawn(move || {
         let target = wake::target();
         match &target {
-            Some(t) => log!("wake-on-lan: {}", wake::describe(t)),
+            Some(t) => log!("wake-on-lan: {}", wake::describe(t, false)),
             None => log!("wake-on-lan: no onboard or PCIe network adapter with an IPv4 gateway"),
         }
         // A session that already ended just fails this write.

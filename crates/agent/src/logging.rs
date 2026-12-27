@@ -1,5 +1,6 @@
 //! Tiny logger: timestamped lines to stderr (if there is one) and to
-//! %LOCALAPPDATA%\PhoneDeck\agent.log, which is truncated once it passes 1 MB.
+//! %LOCALAPPDATA%\PhoneDeck\agent.log. Past 1 MB the file becomes agent.old.log
+//! and a new one starts, so the two never take more than about 2 MB.
 
 use std::fs::{File, OpenOptions};
 use std::io::Write;
@@ -9,7 +10,12 @@ use windows::Win32::System::SystemInformation::GetLocalTime;
 
 const MAX_LOG: u64 = 1 << 20;
 
-static FILE: Mutex<Option<File>> = Mutex::new(None);
+struct Log {
+    file: File,
+    size: u64,
+}
+
+static LOG: Mutex<Option<Log>> = Mutex::new(None);
 
 macro_rules! log {
     ($($t:tt)*) => { $crate::logging::write(format_args!($($t)*)) };
@@ -25,29 +31,46 @@ pub fn log_path() -> Option<PathBuf> {
 }
 
 pub fn init() {
-    let Some(path) = log_path() else { return };
-    let _ = std::fs::create_dir_all(path.parent().unwrap());
-    let too_big = std::fs::metadata(&path).map_or(false, |m| m.len() > MAX_LOG);
-    let file = OpenOptions::new()
-        .create(true)
-        .append(!too_big)
-        .write(true)
-        .truncate(too_big)
-        .open(&path);
-    match file {
-        Ok(f) => *FILE.lock().unwrap() = Some(f),
-        Err(e) => eprintln!("deck-agent: cannot open log {}: {e}", path.display()),
+    *LOG.lock().unwrap() = open();
+    log!("Phone Deck agent {}", crate::VERSION);
+}
+
+/// The log to append to; a full one is set aside first.
+fn open() -> Option<Log> {
+    let path = log_path()?;
+    let _ = std::fs::create_dir_all(path.parent()?);
+    if std::fs::metadata(&path).is_ok_and(|m| m.len() > MAX_LOG) {
+        let _ = std::fs::rename(&path, path.with_file_name("agent.old.log"));
+    }
+    match OpenOptions::new().create(true).append(true).open(&path) {
+        Ok(file) => {
+            let size = file.metadata().map_or(0, |m| m.len());
+            Some(Log { file, size })
+        }
+        Err(e) => {
+            eprintln!("deck-agent: cannot open log {}: {e}", path.display());
+            None
+        }
     }
 }
 
 pub fn write(args: std::fmt::Arguments) {
     let t = unsafe { GetLocalTime() };
-    let line = format!("{:02}:{:02}:{:02} {args}\n", t.wHour, t.wMinute, t.wSecond);
+    let line = format!(
+        "{}-{:02}-{:02} {:02}:{:02}:{:02} {args}\n",
+        t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond
+    );
     // In the windowless build there is no stderr; Rust silently drops the write.
     eprint!("deck-agent {line}");
-    if let Some(f) = FILE.lock().unwrap().as_mut() {
-        if let Err(e) = f.write_all(line.as_bytes()) {
-            eprintln!("deck-agent: log write failed: {e}");
+    let mut log = LOG.lock().unwrap();
+    if log.as_ref().is_some_and(|l| l.size > MAX_LOG) {
+        *log = None; // closed before it is renamed
+        *log = open();
+    }
+    if let Some(l) = log.as_mut() {
+        match l.file.write_all(line.as_bytes()) {
+            Ok(()) => l.size += line.len() as u64,
+            Err(e) => eprintln!("deck-agent: log write failed: {e}"),
         }
     }
 }

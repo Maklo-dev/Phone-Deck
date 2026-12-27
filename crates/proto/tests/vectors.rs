@@ -181,6 +181,11 @@ fn vectors() -> Vec<(&'static str, Vec<u8>)> {
             enc(&ServerMsg::ActionClock { id: 300, clock: Some(Clock { elapsed_ms: 59_999, running: false }) }),
         ),
         ("server_action_clock_none", enc(&ServerMsg::ActionClock { id: 5, clock: None })),
+        (
+            "server_challenge",
+            enc(&ServerMsg::Challenge { version: PROTOCOL_VERSION, nonce: std::array::from_fn(|i| 0xa0 + i as u8) }),
+        ),
+        ("client_auth", enc(&ClientMsg::Auth { proof: std::array::from_fn(|i| 0xff - i as u8) })),
         ("client_notification_action", enc(&ClientMsg::NotificationAction { id: 4_000_000_001, index: 1 })),
         ("client_clear_notifications", enc(&ClientMsg::ClearNotifications)),
         (

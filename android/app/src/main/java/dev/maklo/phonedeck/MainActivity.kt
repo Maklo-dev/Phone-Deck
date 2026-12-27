@@ -106,7 +106,7 @@ class MainActivity : Activity(), AgentClient.Listener {
     private val waitTick = Runnable { if (pcOff) showPowerStatus() }
     private val ui = Handler(Looper.getMainLooper())
 
-    private val client = AgentClient(INTERVAL_MS, this)
+    private val client = AgentClient(INTERVAL_MS, this) { nonce -> Pairing.proof(applicationContext, nonce) }
 
     @Volatile private var battery: PhoneBattery? = null
     private val batteryReceiver = object : BroadcastReceiver() {
@@ -576,6 +576,7 @@ class MainActivity : Activity(), AgentClient.Listener {
                 text.startsWith("połączono") -> setConnection(host.ifEmpty { "PC" }, true)
                 text.startsWith("łączenie") -> if (!connected) setConnection("łączenie…", false)
                 text.startsWith("niezgodna") -> setConnection("zaktualizuj agenta lub apkę", false)
+                text.startsWith("parowanie") -> setConnection("parowanie z PC…", false)
                 else -> setConnection("brak połączenia", false)
             }
         }
