@@ -81,7 +81,7 @@ dependencies = [
 
 [[package]]
 name = "deck-agent"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "deck-proto",
  "nvml-wrapper",
@@ -95,14 +95,14 @@ dependencies = [
 
 [[package]]
 name = "deck-probe"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "deck-proto",
 ]
 
 [[package]]
 name = "deck-proto"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "postcard",
  "serde",

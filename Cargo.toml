@@ -3,8 +3,10 @@ resolver = "2"
 members = ["crates/proto", "crates/agent", "crates/probe"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
+license = "MIT"
+repository = "https://github.com/Maklo-dev/Phone-Deck"
 
 [profile.release]
 opt-level = 3

@@ -5,7 +5,8 @@
 
 .DESCRIPTION
   1. Agent: runs the Rust tests, builds release binaries and zips deck-agentw.exe,
-     deck-agent.exe, packaging\ (notifications identity) and INSTALL.md.
+     deck-agent.exe, packaging\ (notifications identity), INSTALL.md and LICENSE. The build is
+     its own (target\dist): it leaves out the paths of this PC, which name its user.
   2. Phone: runs the Kotlin tests, builds the release APK (R8, unsigned), aligns it and signs it
      with -Keystore. apksigner asks for the keystore password itself, so it never passes through
      this script or its arguments. Unattended builds (CI) may set PHONEDECK_KS_PASS instead.
@@ -53,14 +54,25 @@ Write-Host "Phone Deck $version -> $dist"
 
 Step 'agent: tests and release build'
 cargo test -q --workspace; Check 'cargo test'
-cargo build -q --release --workspace; Check 'cargo build'
+# Panic messages hold source paths, "C:\Users\<name>\.cargo\..." among them: replace what they start with.
+$cargoHome = if ($env:CARGO_HOME) { $env:CARGO_HOME } else { Join-Path $env:USERPROFILE '.cargo' }
+$remap = @("$env:USERPROFILE=~", "$cargoHome=cargo", "$root=phone-deck") | ForEach-Object { "--remap-path-prefix=$_" }
+$env:CARGO_ENCODED_RUSTFLAGS = $remap -join [char]0x1f
+try {
+    cargo build -q --release -p deck-agent --target-dir target\dist; Check 'cargo build'
+} finally { Remove-Item Env:CARGO_ENCODED_RUSTFLAGS }
+$programs = 'deck-agentw.exe', 'deck-agent.exe' | ForEach-Object { "target\dist\release\$_" }
+foreach ($p in $programs) {
+    $latin = [Text.Encoding]::GetEncoding(28591).GetString([IO.File]::ReadAllBytes((Join-Path $root $p)))
+    if ($latin.Contains($env:USERPROFILE)) { throw "$p still holds the path $env:USERPROFILE" }
+}
 
 Step 'agent: zip'
 $stage = Join-Path $dist "PhoneDeck-agent-$version"
 New-Item -ItemType Directory $stage, (Join-Path $stage 'packaging') | Out-Null
-Copy-Item target\release\deck-agentw.exe, target\release\deck-agent.exe $stage
+Copy-Item $programs $stage
 Copy-Item packaging\AppxManifest.xml, packaging\package.ps1, packaging\README.md (Join-Path $stage 'packaging')
-Copy-Item packaging\INSTALL.md $stage
+Copy-Item packaging\INSTALL.md, LICENSE $stage
 $zip = Join-Path $dist "PhoneDeck-agent-$version-windows-x64.zip"
 # Entry by entry: Windows PowerShell's Compress-Archive and ZipFile write "packaging\..." names,
 # which break the zip format everywhere but Windows.
@@ -103,4 +115,4 @@ $sums = Get-ChildItem $dist -File | Where-Object Name -ne 'SHA256SUMS.txt' | For
 # LF line endings: `sha256sum -c` (Linux, macOS, Git Bash) would read a CR as part of the file name.
 [IO.File]::WriteAllText((Join-Path $dist 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"))
 Get-ChildItem $dist | ForEach-Object { Write-Host ('{0,10}  {1}' -f $_.Length, $_.Name) }
-Write-Host "Done. Publish with: gh release create v$version dist\* --title `"Phone Deck $version`""
+Write-Host "Done. Publish with: gh release create v$version (Get-ChildItem dist).FullName --prerelease --title `"Phone Deck $version`" --notes-file <notes>"

@@ -34,7 +34,7 @@ The script creates a self-signed code-signing certificate in `CurrentUser\My` wi
 once, **in PowerShell run as administrator**:
 
 ```powershell
-Import-Certificate -FilePath 'W:\...\Phone-Deck\target\package\PhoneDeck.cer' -CertStoreLocation Cert:\LocalMachine\TrustedPeople
+Import-Certificate -FilePath 'C:\...\target\package\PhoneDeck.cer' -CertStoreLocation Cert:\LocalMachine\TrustedPeople
 ```
 
 Then, as your normal user:

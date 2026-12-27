@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Phone Deck: stary telefon jako panel do komputera</title>
+<meta name="description" content="Zamień stary telefon z Androidem w panel do komputera z Windows: wykresy na żywo, przyciski do programów, OBS, głośność i powiadomienia po kablu USB. Otwarty kod, wczesna beta.">
+<meta name="theme-color" content="#000000">
+<link rel="alternate" hreflang="en" href="https://maklo-dev.github.io/Phone-Deck/">
+<link rel="alternate" hreflang="pl" href="https://maklo-dev.github.io/Phone-Deck/pl/">
+<meta property="og:title" content="Phone Deck: stary telefon jako panel do komputera">
+<meta property="og:description" content="Zamień stary telefon z Androidem w panel do komputera z Windows: wykresy na żywo, przyciski do programów, OBS, głośność i powiadomienia po kablu USB. Otwarty kod, wczesna beta.">
+<meta property="og:image" content="https://maklo-dev.github.io/Phone-Deck/img/social.png">
+<meta property="og:type" content="website">
+<link rel="icon" href="../img/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="../style.css">
+</head>
+<body>
+<header>
+  <div class="wrap">
+    <a class="logo" href="./"><img src="../img/icon.svg" alt="">Phone Deck</a>
+    <nav>
+      <a href="#what">Co potrafi</a>
+      <a href="#install">Instalacja</a>
+      <a href="#privacy">Prywatność</a>
+      <a href="https://github.com/Maklo-dev/Phone-Deck">GitHub</a>
+      <a href="../" hreflang="en">English</a>
+    </nav>
+  </div>
+</header>
+
+<main>
+<div class="wrap hero">
+  <div>
+    <h1>Stary telefon jako panel do komputera</h1>
+    <p class="note">Wczesna beta, za darmo. Windows 10 lub 11 i Android 5.0 lub nowszy.</p>
+  </div>
+  <div>
+    <p>Wykresy tego, co robi PC, przyciski do programów, OBS, głośność, powiadomienia. Wszystko po kablu USB: bez konta i bez chmury.</p>
+    <div class="actions">
+      <a class="button lit" href="https://github.com/Maklo-dev/Phone-Deck/releases">Pobierz betę</a>
+      <a class="button" href="https://github.com/Maklo-dev/Phone-Deck">Kod na GitHubie</a>
+    </div>
+  </div>
+</div>
+
+<div class="stage" role="group" aria-label="Ekran telefonu">
+  <input type="radio" name="screen" id="s1" checked>
+  <input type="radio" name="screen" id="s2">
+  <input type="radio" name="screen" id="s3">
+  <input type="radio" name="screen" id="s4">
+  <input type="radio" name="screen" id="s5">
+  <input type="radio" name="screen" id="s6">
+  <input type="radio" name="screen" id="s7">
+  <div class="device">
+    <svg class="cable" viewBox="0 0 600 260" preserveAspectRatio="xMinYMin slice" aria-hidden="true">
+      <path d="M54 34 C 170 34 210 60 300 120 S 470 230 640 236" fill="none" stroke="#3b3b3d" stroke-width="11"/>
+      <path d="M54 31 C 170 31 210 57 300 117 S 470 227 640 233" fill="none" stroke="#6a6a6d" stroke-width="2.5"/>
+      <rect x="-2" y="25" width="16" height="18" rx="3" fill="#8d8d91"/>
+      <rect x="12" y="17" width="46" height="34" rx="7" fill="#2f2f31" stroke="#5a5a5d"/>
+    </svg>
+    <div class="phone"><div class="screen">
+      <img class="i1" src="../img/charts.webp" width="1600" height="720" alt="Wykresy procesora, pamięci, karty graficznej, sieci, dysku i baterii telefonu z pięciu minut">
+      <img class="i2" src="../img/deck.webp" width="1600" height="720" alt="Zakładka ogólna: multimedia, głośność, mikrofon, programy i przyciski zasilania, a nad nimi grany utwór">
+      <img class="i3" src="../img/obs.webp" width="1600" height="720" alt="Zakładka OBS: trwa nagrywanie 12:34, bufor powtórek włączony, cztery sceny, jedna na ekranie">
+      <img class="i4" src="../img/davinci.webp" width="1600" height="720" alt="Zakładka DaVinci Resolve z 21 przyciskami; świeci strona Montaż">
+      <img class="i5" src="../img/volume.webp" width="1600" height="720" alt="Mikser głośności: głośność główna i suwak dla każdej aplikacji">
+      <img class="i6" src="../img/notifications.webp" width="1600" height="720" alt="Lista powiadomień z Windows; jedno jest otwarte i pozwala skopiować kod logowania">
+      <img class="i7" src="../img/pc-off.webp" width="1600" height="720" alt="Czarny ekran z jednym przyciskiem, który uruchamia PC">
+    </div></div>
+  </div>
+  <div class="keys">
+    <label for="s1" data-on="na ekranie" data-off="pokaż">Wykresy</label>
+    <label for="s2" data-on="na ekranie" data-off="pokaż">Deck</label>
+    <label for="s3" data-on="na ekranie" data-off="pokaż">OBS</label>
+    <label for="s4" data-on="na ekranie" data-off="pokaż">DaVinci</label>
+    <label for="s5" data-on="na ekranie" data-off="pokaż">Głośność</label>
+    <label for="s6" data-on="na ekranie" data-off="pokaż">Powiadomienia</label>
+    <label for="s7" data-on="na ekranie" data-off="pokaż">PC wyłączony</label>
+  </div>
+</div>
+
+<section class="band wrap" id="what">
+  <div class="split">
+    <div>
+      <h2>Co potrafi</h2>
+      <p style="margin-top:16px">Telefon leży przy klawiaturze z włączonym ekranem przez cały dzień. PC wysyła tylko liczby; rysowanie, historia i układ to praca telefonu.</p>
+    </div>
+    <div class="list">
+      <div><h3>Wykresy od minuty do 30 dni</h3><p>Procesor z każdym rdzeniem, RAM, karta NVIDIA, sieć, dyski i bateria telefonu. Historia jest zapisana na telefonie. Przytrzymaj palec na wykresie, żeby wybrać kafelki i ich kolejność.</p></div>
+      <div><h3>Deck, który idzie za Tobą</h3><p>Discord, przeglądarka, Steam, OBS, DaVinci Resolve, Spotify i Windows mają swoje zakładki, a zakładka programu na wierzchu otwiera się sama. Własne przyciski i zakładki dodasz w jednym pliku tekstowym.</p></div>
+      <div><h3>OBS na żywo</h3><p>Nagrywanie i transmisja z czasem, bufor powtórek, sceny pod swoimi nazwami i wyciszanie każdego źródła dźwięku. Wystarczy włączyć w OBS serwer WebSocket.</p></div>
+      <div><h3>DaVinci Resolve z Twoimi skrótami</h3><p>Przyciski wciskają te klawisze, które masz ustawione w Resolve, także z własnego zestawu skrótów. Strona, na której jesteś, świeci.</p></div>
+      <div><h3>Głośność i mikrofon</h3><p>Suwak i wyciszanie dla każdego programu, który gra. Jeden przycisk wycisza mikrofon dla wszystkich i zawsze pokazuje jego prawdziwy stan.</p></div>
+      <div><h3>Powiadomienia z Windows</h3><p>Czytaj je na telefonie, skopiuj kod logowania do schowka PC albo otwórz tam link. Windows wymaga do tego jednego dodatkowego kroku.</p></div>
+      <div><h3>Wyłączony, uśpiony i z powrotem</h3><p>Zablokuj, uśpij, uruchom ponownie albo wyłącz PC z potwierdzeniem. Gdy PC jest wyłączony, telefon pokazuje jeden przycisk, który budzi go przez sieć.</p></div>
+      <div><h3>Zrobiony pod OLED</h3><p>Czysta czerń, bez kolorów, obraz co minutę lekko się przesuwa, a nieużywany ekran przygasa. Dzięki temu nic się nie wypala.</p></div>
+    </div>
+  </div>
+</section>
+
+<section class="wrap" style="padding-bottom:clamp(56px,8vw,112px)">
+  <h2>PC prawie tego nie czuje</h2>
+  <p style="margin-top:12px">Zmierzone na Core i9-12900KF z kartą RTX 3080.</p>
+  <div class="tiles">
+    <div><span class="t">Procesor</span><b>0,1%</b><span>jednego rdzenia, telefon podłączony</span></div>
+    <div><span class="t">Pamięć bez telefonu</span><b>1,4 MB</b><span>nic się nie ładuje, dopóki go nie ma</span></div>
+    <div><span class="t">Pamięć z telefonem</span><b>24 MB</b><span>większość to biblioteka NVIDII</span></div>
+    <div><span class="t">Ruch na USB</span><b>0,2 KB/s</b><span>dane dwa razy na sekundę</span></div>
+  </div>
+</section>
+
+<section class="pressed band" id="install">
+  <div class="wrap">
+    <h2>Instalacja</h2>
+    <p style="margin-top:12px">Dziesięć minut, kabel USB i żadnego pisania na telefonie.</p>
+    <div class="steps">
+      <div>
+        <h3>Na PC</h3>
+        <ol>
+          <li>Zainstaluj adb, czyli narzędzie do rozmowy z telefonem po USB:<pre><code>winget install Google.PlatformTools</code></pre></li>
+          <li>Pobierz <strong>PhoneDeck-agent-…-windows-x64.zip</strong> z <a href="https://github.com/Maklo-dev/Phone-Deck/releases">Releases</a> i rozpakuj.</li>
+          <li>Otwórz nowe okno PowerShell w tym folderze i uruchom:<pre><code>.\deck-agent.exe --install</code></pre>Ikona Phone Deck pojawi się przy zegarze, teraz i po każdym starcie Windows.</li>
+        </ol>
+      </div>
+      <div>
+        <h3>Na telefonie</h3>
+        <ol>
+          <li>Pobierz <strong>PhoneDeck-….apk</strong> z <a href="https://github.com/Maklo-dev/Phone-Deck/releases">Releases</a> i otwórz. Android zapyta o zgodę na aplikacje z tego źródła.</li>
+          <li>Włącz debugowanie USB: Ustawienia, Informacje o telefonie, stuknij siedem razy numer kompilacji, potem Opcje programisty.</li>
+          <li>Podłącz kabel i zezwól na debugowanie z tego PC. Telefon i komputer sparują się same.</li>
+        </ol>
+      </div>
+    </div>
+    <p class="after" style="max-width:none">Beta nie jest podpisana certyfikatem, więc Windows może ostrzec przed uruchomieniem agenta. Każde wydanie ma sumy kontrolne, a program możesz też <a href="https://github.com/Maklo-dev/Phone-Deck#build-it-yourself">zbudować samodzielnie</a>. O powiadomieniach, budzeniu PC i własnych przyciskach przeczytasz w <a href="https://github.com/Maklo-dev/Phone-Deck/blob/main/docs/guide.md">przewodniku</a> (po angielsku).</p>
+  </div>
+</section>
+
+<section class="band wrap facts" id="privacy">
+  <div>
+    <h2>Co zostaje u Ciebie</h2>
+    <ul>
+      <li><strong>Nic nie opuszcza biurka.</strong> PC i telefon rozmawiają po kablu. Nie ma serwera, konta ani statystyk.</li>
+      <li><strong>Wchodzi tylko aplikacja Phone Deck.</strong> Oba urządzenia mają wspólny klucz przekazany po USB, więc inne aplikacje na telefonie nie odczytają danych z PC ani nie nacisną przycisków.</li>
+      <li><strong>Telefon niczego nie wymyśli.</strong> Naciska przyciski po numerze, a co one robią, jest zapisane na PC.</li>
+      <li><strong>Kod jest otwarty.</strong> Aplikacja prosi Androida tylko o dostęp do sieci.</li>
+    </ul>
+  </div>
+  <div>
+    <h2>Czego się spodziewać po becie</h2>
+    <ul>
+      <li><strong>Interfejs po polsku.</strong> Inne języki dopiero będą.</li>
+      <li><strong>Wykresy grafiki wymagają karty NVIDIA.</strong> Kart AMD i Intel jeszcze nie odczytuje; reszta działa.</li>
+      <li><strong>Budzenie wyłączonego PC</strong> wymaga kabla sieciowego i zwykle ustawienia w BIOS-ie.</li>
+      <li><strong>Niedoróbki.</strong> Program powstał i był testowany na jednym PC i jednym telefonie. <a href="https://github.com/Maklo-dev/Phone-Deck/issues">Napisz, co nie działa</a>.</li>
+    </ul>
+  </div>
+</section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Phone Deck, autor: Maklo, <a href="https://github.com/Maklo-dev/Phone-Deck/blob/main/LICENSE">licencja MIT</a></span>
+    <a href="https://github.com/Maklo-dev/Phone-Deck">Kod źródłowy</a>
+    <a href="https://github.com/Maklo-dev/Phone-Deck/releases">Wydania</a>
+    <a href="https://github.com/Maklo-dev/Phone-Deck/issues">Zgłoś problem</a>
+  </div>
+</footer>
+</body>
+</html>
